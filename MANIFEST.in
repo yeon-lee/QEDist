@@ -6,7 +6,9 @@ recursive-include tools *.py *.md
 prune evidence
 prune reproduce
 prune validation
-include validation/product-symmetry-benchmark.json
+include validation/product-symmetry-benchmark.json validation/README.md validation/AJ58-exact.tar.gz
+recursive-include rust/benchmarks *.md
+include rust/benchmarks/distance_records.json
 prune research
 prune runs
 prune bundles

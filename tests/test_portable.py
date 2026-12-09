@@ -43,9 +43,9 @@ class PortableTests(unittest.TestCase):
             with tarfile.open(root/'a.tar.gz','r:gz') as archive:
                 self.assertIn('checker/cssdist/audit.py',archive.getnames())
                 self.assertIn('evidence/engine/exact.cpp',archive.getnames())
-                project_license = (Path(__file__).resolve().parents[1] / 'LICENSE').read_bytes()
+                python_license = (Path(__file__).resolve().parents[1] / 'cssdist' / 'LICENSE.txt').read_bytes()
                 for path in ('checker/cssdist/LICENSE.txt', 'evidence/engine/LICENSE.txt'):
-                    self.assertEqual(archive.extractfile(path).read(), project_license)
+                    self.assertEqual(archive.extractfile(path).read(), python_license)
 
     def test_incomplete_and_calibration_evidence_remain_unresolved(self):
         with tempfile.TemporaryDirectory() as tmp:

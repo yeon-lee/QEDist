@@ -1,0 +1,7 @@
+{
+  "schema": "cssdist.code.v1",
+  "name": "Three-qubit bit-flip code",
+  "n": 3,
+  "hx": [],
+  "hz": [[0, 1], [1, 2]]
+}

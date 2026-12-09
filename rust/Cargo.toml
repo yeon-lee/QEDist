@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/qedist-core",
+    "crates/qedist-engine",
+    "crates/qedist-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license-file = "../LICENSE"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+crossbeam-deque = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 8
+panic = "abort"
+
+[profile.iter]
+inherits = "release"
+opt-level = 3
+lto = false
+codegen-units = 64
+incremental = true
+
+[profile.iter-fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 32

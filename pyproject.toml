@@ -6,12 +6,22 @@ build-backend = "setuptools.build_meta"
 name = "qedist"
 version = "0.1"
 description = "QEDist: exact distance certification for stabilizer codes and detector fault models"
-readme = "README.md"
+readme = {text = """QEDist certifies code distance from CSS or general Pauli stabilizer checks and fault distance from detector/observable models.
+This Python distribution includes the MIT-licensed Python interface and its C++17 search engines.
+After installation, run `qedist --help` for the available commands. Stim import is available with the `circuit` extra.
+
+See the [QEDist repository](https://github.com/yeon-lee/QEDist) for worked examples, source code, and the separately distributed Rust CSS solver.
+Please cite the [QEDist methods paper](https://arxiv.org/abs/2611.21709) and report the software version used.
+""", content-type = "text/markdown"}
 requires-python = ">=3.10"
 authors = [{name = "Jong Yeon Lee"}]
 license = "MIT"
-license-files = ["LICENSE", "NOTICE.md"]
+license-files = ["cssdist/LICENSE.txt", "NOTICE.md"]
 dependencies = []
+
+[project.urls]
+Repository = "https://github.com/yeon-lee/QEDist"
+Issues = "https://github.com/yeon-lee/QEDist/issues"
 
 [project.optional-dependencies]
 circuit = ["stim>=1.15"]

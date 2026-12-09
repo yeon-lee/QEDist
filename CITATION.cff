@@ -1,15 +1,25 @@
 cff-version: 1.2.0
-message: "Please cite this version of QEDist when reporting results obtained with the software."
+message: "Please cite the QEDist methods paper and report the software version used."
 title: "QEDist"
 type: software
 repository-code: "https://github.com/yeon-lee/QEDist"
-license: MIT
+license-url: "https://github.com/yeon-lee/QEDist#license"
 version: "0.1"
 authors:
   - family-names: Lee
     given-names: Jong Yeon
+preferred-citation:
+  type: article
+  status: preprint
+  title: "QEDist: Practical Exact Distance Certification for Stabilizer Codes"
+  authors:
+    - family-names: Lee
+      given-names: Jong Yeon
+  year: 2026
+  url: "https://arxiv.org/abs/2611.21709"
 references:
-  - type: preprint
+  - type: article
+    status: preprint
     title: "Designing Group-Valued Codes with Full Regular Low-Weight Bases"
     authors:
       - family-names: Lee

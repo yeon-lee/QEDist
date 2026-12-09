@@ -1,8 +1,7 @@
 # Citation and source provenance
 
 The methods manuscript is **QEDist: Practical Exact Distance Certification
-for Stabilizer Codes**, by Jong Yeon Lee. The software citation records the
-author and release version. [Software citation](../CITATION.cff)
+for Stabilizer Codes**, by Jong Yeon Lee. Cite this paper and report the QEDist version used. [Methods paper](https://arxiv.org/abs/2611.21709) · [BibTeX entry](../README.md#how-to-cite) · [Software citation](../CITATION.cff)
 
 Source code and issue tracking are available in the QEDist repository.
 [QEDist repository](https://github.com/yeon-lee/QEDist)

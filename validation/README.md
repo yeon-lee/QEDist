@@ -4,13 +4,18 @@ The AJ58 lifted-product code has 1,972 physical qubits and 248 logical qubits. A
 
 ```sh
 qedist audit-bundle validation/AJ58-exact.tar.gz
-qedist certify examples/aj58.json --profile lp --cutoff 19 --out runs/aj58
+qedist certify examples/aj58.json --profile lp --cutoff 19 --no-proposed-additions --out runs/aj58
 qedist audit runs/aj58
 ```
 
 The archive contains a completed QEDist 0.1 run using the `lp` engine, its physical witnesses, and the corresponding checker sources. The auditor checks the input, native sources, witnesses, and completion records.
 
-Fresh QEDist 0.1 runs visited 4,710,327 nodes with the `css` engine and 1,278,318 with the `lp` engine, using the same physical input and search policy. These counts measure search-tree size on this instance.
+The command above reproduces the archived search settings. Omitting `--no-proposed-additions` enables the release default. All four configurations below certify the same distance. To compare both engines, select `--profile css` or `--profile lp` and give each run a fresh output directory.
+
+| Proposed-addition pruning | CSS nodes | LP nodes |
+|---|---:|---:|
+| Disabled (archive setting) | 4,710,327 | 1,278,318 |
+| Enabled (current default) | 4,585,626 | 1,259,129 |
 
 ## Tests
 

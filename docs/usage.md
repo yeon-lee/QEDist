@@ -1,6 +1,6 @@
 # Using QEDist
 
-Commands below assume QEDist is installed and the source or companion folder is the current directory. `python -m cssdist` can replace `qedist`.
+The `qedist` examples use the installed Python package and run from the source or companion directory. You can also invoke them with `python -m cssdist`. For the standalone Rust solver, see [Rust CLI](#rust-cli).
 Use a fresh output directory for each independent campaign.
 
 ## Physical check matrices
@@ -151,3 +151,31 @@ This includes local startup and build effects. The [benchmark guide](benchmarkin
 explains how to control the inputs, budgets and timing scope in a comparison.
 
 For LP tensor blocks, including non-Abelian inputs, see [split search and per-shard budgets](lp-block-search.md). For detector/observable models, see [circuit search](CIRCUIT_DISTANCE.txt).
+
+## Rust CLI
+
+Build `qedist-cli` from the full repository checkout. The quickstart certifies BB144. To tune a binary for the machine on which it will run, prefix the build command with `RUSTFLAGS="-C target-cpu=native"`. [Build and quickstart](../README.md#rust-css-solver)
+
+Run these commands from the repository root. The first inspects the code and looks for symmetries. The second searches for any nontrivial logical operator of weight at most 11.
+
+```sh
+./rust/target/release/qedist-cli inspect examples/symmetry/bb144.json --discover-symmetry
+./rust/target/release/qedist-cli certify examples/symmetry/bb144.json \
+  --protocol w30-auto --cutoff 11 --threads 4 --json
+```
+
+**Inputs.** Supply physical CSS checks in `cssdist.code.v1` JSON, cyclic LP constituents in `cssdist.lp.v1` JSON, or a pair of sparse check matrices with `--hx hx.mtx --hz hz.mtx` in place of the JSON filename. JSON supports use zero-based qubit indices. Sparse coordinate files use one-based row and column indices. For matrices laid out in cyclic blocks, `--period P` specifies the block length. The default profile is `css`. Use `--profile lp` for the tensor-block reduction when the input supplies a verifiable LP layout. [Four-qubit JSON example](../README.md#physical-css-checks)
+
+**Protocol and symmetry.** The default protocol is `P0`. Select `--protocol w30-auto` for the search in the quickstart. The default symmetry setting uses declared symmetries. With `w30-auto`, the solver can also look for symmetries when none are declared. Use `--symmetry auto-discover` to request discovery, `--symmetry FILE` to supply permutations, or `--no-symmetry` to disable symmetry reductions. The solver verifies each symmetry against the physical stabilizer spaces before using it. With `--sector auto`, a verified exchange can transfer the result between the X and Z sectors.
+
+**Bounds and results.** The JSON field `distance_scope` identifies the distance requested. For `--sector auto` (the default) or `both`, its value is `"code"` and `exact_distance` refers to the smaller of the X and Z distances. This also applies when the solver can infer one sector from a verified exchange. With `--sector x` or `z`, the scope is `"x"` or `"z"` and the value refers to that sector alone. For example, the three-qubit bit-flip code returns 3 for X, 1 for Z, and 1 for the whole code.
+
+With an inclusive `--cutoff W`, an `excluded` result establishes a lower bound of `W + 1` for the requested scope once all its required work is complete. For a sharded run, this requires every shard. A verified logical witness gives an upper bound at its physical weight. Use `--exact` to continue until the two bounds meet. In a JSON result, a non-null `exact_distance` reports a certified value. `timeout` and `checkpointed` indicate incomplete work.
+
+**Parallel runs and resume.** Use `--threads N` for workers within a process and `--shard i/M` for shard `i` of `M`, numbered from zero. Set a wall-time budget with `--timeout SEC`. For a fixed cutoff, save completed work with `--checkpoint FILE` and continue with `--resume FILE`.
+
+To save the remaining search frontier after a time slice, instead add `--frontier-ckpt-out slice1.bin --frontier-ckpt-secs N` to the fixed-cutoff command. If work remains when the snapshot is written, the process exits successfully with status `checkpointed`. To finish, run the same search with `--resume-frontier slice1.bin`. To take a second slice, also supply `--frontier-ckpt-out slice2.bin --frontier-ckpt-secs N`. Each slice uses a new invocation and a different output path from its resume input. Select one checkpoint format per run.
+
+**Version and timings.** Run `qedist-cli --version` using the path to the executable you built. `wall_s` measures elapsed time. `cpu_user_s`, `cpu_sys_s`, and `cpu_utilization_pct` are reported when Linux process counters are available. On platforms without these counters, including macOS, those JSON fields are `null`.
+
+The Rust benchmark reports give per-code cutoffs, timings and outcomes. [50-code paired comparison](../rust/benchmarks/qedist_50code_paired.md) · [Four-core survey](../rust/benchmarks/bench_100_lt2k_osg4c_results.md) · [Sixteen-core runs](../rust/benchmarks/bench_100_lt2k_heavy16_results.md)

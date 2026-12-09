@@ -1,0 +1,18 @@
+[package]
+name = "qedist-engine"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[features]
+default = []
+profile_stats = []
+lean_release = []
+midtree_forensics = []
+strict_v3 = []
+
+[dependencies]
+qedist-core = { path = "../qedist-core" }
+crossbeam-deque.workspace = true
+serde.workspace = true
+serde_json.workspace = true

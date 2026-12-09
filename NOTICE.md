@@ -1,6 +1,8 @@
 # Notices
 
-Copyright (c) 2026 Jong Yeon Lee. The MIT License applies to QEDist's software and accompanying documentation. [License](LICENSE)
+The original QEDist Python package, its bundled C++ engines, and their accompanying documentation are distributed under the [MIT License](cssdist/LICENSE.txt). Copyright (c) 2026 Jong Yeon Lee.
+
+The repository’s root `LICENSE` contains the QEDist Research License 1.0 for all project-owned Rust code in this release. The Rust solver is distributed separately from the Python package. Third-party components retain their respective licenses.
 
 The search builds on the author's regular-logical-frames implementation. The current CSS, LP and circuit engines record their source ancestry in their respective `provenance.json` files.
 

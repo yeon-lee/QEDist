@@ -28,7 +28,7 @@ class CircuitReleaseTests(unittest.TestCase):
                 result = certify_circuit(model, root, cutoff=2, **mode)
                 self.assertEqual(result['exact_distance'], 3)
                 self.assertEqual((root / 'engine/LICENSE.txt').read_bytes(),
-                                 (Path(__file__).resolve().parents[1] / 'LICENSE').read_bytes())
+                                 (Path(__file__).resolve().parents[1] / 'cssdist' / 'LICENSE.txt').read_bytes())
                 archive = root.with_suffix('.tar.gz')
                 with patch('subprocess.Popen', side_effect=AssertionError('audit executed a child')):
                     self.assertEqual(export_bundle(root, archive)['kind'], 'circuit')

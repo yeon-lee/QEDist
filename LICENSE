@@ -1,3 +1,60 @@
+QEDist Research License 1.0
+
+Licensing inquiries: Jong Yeon Lee <jongyeon@illinois.edu>
+
+1. Scope
+
+This license covers all project-owned Rust code in the QEDist Rust
+implementation distributed in this release, including source files and
+binaries to the extent they incorporate that code ("Covered Software").
+The Licensor is the copyright holder or holders granting rights in the
+Covered Software.
+
+The original QEDist Python package is licensed under the MIT terms reproduced
+below. Third-party components retain their respective licenses.
+
+2. Free research and teaching use
+
+The Licensor grants you a worldwide, nonexclusive, royalty-free license to
+run, copy, study, and modify the Covered Software for noncommercial research,
+teaching, and scientific reproducibility, and to share copies under section 3.
+Eligible users include independent researchers and students, universities,
+nonprofit research institutions, and public research laboratories. You may
+run the Covered Software on shared or rented computing infrastructure for
+these purposes.
+
+3. Sharing and publication
+
+You may share original or modified source code or binaries for the permitted
+purposes, including through public research forks and reproducibility packages.
+Include this license and all applicable copyright and third-party notices, and
+identify changes you made. Recipients receive permission to use the Covered
+Software under these same terms. You may publish and share papers, benchmarks,
+figures, and distance certificates produced through permitted use. This license
+claims no rights in those results. Covered Software distributed alongside
+results remains subject to this license.
+
+4. Commercial use
+
+Use of the Covered Software by or on behalf of a for-profit entity, or to
+provide a commercial product or service, requires a separate written agreement
+with the Licensor before that use begins. This includes internal industrial
+research and evaluation, product development, paid consulting, and contract
+calculations for a company. The same requirement applies when an academic or
+nonprofit institution performs the work on a company's behalf. An unrestricted
+donation does not by itself make independently directed academic research
+commercial.
+
+5. Warranty and liability
+
+The Covered Software is provided as is. To the extent permitted by applicable
+law, the Licensor and contributors disclaim all express and implied warranties,
+including merchantability, fitness for a particular purpose, and noninfringement.
+To the extent permitted by applicable law, they are not liable for damages
+arising from use of the Covered Software.
+
+Original QEDist Python package
+
 MIT License
 
 Copyright (c) 2026 Jong Yeon Lee
