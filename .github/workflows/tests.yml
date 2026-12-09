@@ -49,6 +49,11 @@ jobs:
           qedist audit-bundle circuit.tar.gz
   rust:
     name: Rust workspace (${{ matrix.os }})
+    env:
+      # Build one Rust target at a time to limit peak memory on hosted runners.
+      CARGO_BUILD_JOBS: '1'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     strategy:
       fail-fast: false
       matrix:
