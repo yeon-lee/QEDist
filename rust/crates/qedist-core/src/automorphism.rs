@@ -1,14 +1,10 @@
-//! Protocol `A2`: Pure-Rust Tanner-Graph Automorphism (`A2a`) & Sector-Exchange (`A2b`) Discovery.
+//! Tanner-graph automorphisms and X/Z sector exchange.
 //!
-//! Features:
-//! - Hopcroft-style $O(|E|\log|V|)$ equitable partition refinement (`bliss`/McKay flat arrays).
-//! - Bottom-up BSGS individualization-refinement with MCR orbit pruning (`max_time_ms = 50`,
-//!   `max_refine_nodes = 4096`, zero external dependencies, 100% static musl-portable).
-//! - Optional low-weight row-space enrichment for tiny basis-reduced codes (`n <= 32, m' <= 12`).
-//! - **Zero-trust GF(2) Verification Gate**: every emitted generator is verified via
-//!   `validate_generators` (Theorem `A2.1`), and every sector-exchange permutation is verified
-//!   via `same_span` on both `H_X` and `H_Z` (Theorem `A2.2`).
-//! - Exports `wl_qubit_cells()` for Stage 2 of Protocol `A5`.
+//! Hopcroft-style equitable refinement uses flat arrays (bliss/McKay). An
+//! individualization-refinement search uses stabilizer orbits to skip equivalent
+//! branches. On small codes it can enrich a basis with low-weight rows.
+//! Every returned generator preserves the checks. Sector exchange is verified
+//! in both directions on the original code.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -23,17 +19,15 @@ pub struct AutoConfig {
     pub max_time_ms: u64,
     pub max_refine_nodes: usize,
     pub enable_small_enrichment: bool,
-    /// Whether to run `A2b` sector-exchange isomorphism search (skip on single-sector runs!).
+    /// Whether to search for X/Z sector exchange.
     pub discover_exchange: bool,
-    /// Dedicated `A2b` sector-exchange wall budget (`W8-A2`, `Cond W8-A2-1..3`, decoupled from `A2a`!).
+    /// Wall-clock budget for the sector-exchange search in milliseconds.
     pub exchange_time_ms: u64,
-    /// Dedicated `A2b` refinement node budget (`W8-A2`).
+    /// Refinement-node budget for sector exchange.
     pub exchange_refine_nodes: usize,
-    /// Addendum 18c (`W26-SymCanon`): startup basis-hidden symmetry canonicalization + clock-free
-    /// deterministic `A2a`/`A2b` work budgets (`Cond W21-SHARD-1`, `false` on legacy/flags-off).
+    /// Canonicalize hidden symmetries in the check basis and use deterministic refinement budgets.
     pub w26_sym_canon: bool,
-    /// `W27-BK`: clock-free deterministic `A2a`/`A2b` refinement budgets on the raw Tanner graph
-    /// (`true` under `w27-*`, `--shard`, and `--checkpoint`/`--resume`; `false` on unsharded `w25d-final`).
+    /// Use a deterministic refinement budget for the raw Tanner graph.
     pub clock_free: bool,
 }
 
@@ -52,10 +46,8 @@ impl Default for AutoConfig {
     }
 }
 
-/// Zero-regret adaptive `A2` budget (`#84` #1 + `#87` #1 + `#122` §12.1 + `W8-A2` `#336`):
-/// - Declared symmetry: `20ms / 512` (`50ms / 1024` for `n >= 2000`, e.g., `ls_*`/`nm_p83`).
-/// - Unsymmetrized: `60ms / 2048` (`150ms / 4096` for `n >= 700`, `300ms / 4096` for `n >= 900`).
-/// - Decoupled `A2b` budget (`W8-A2` + `CODE-W5-AM1`): widened for large-`n` two-hub exchange!
+/// Choose separate refinement budgets for symmetry and sector exchange based on
+/// code size and whether a symmetry was supplied.
 pub fn adaptive_auto_config(code: &CSSCode, discover_exchange: bool) -> AutoConfig {
     let run_ex = discover_exchange && code.sector_exchange.is_none();
     let (exchange_time_ms, exchange_refine_nodes) = if run_ex {
@@ -105,7 +97,7 @@ pub fn adaptive_auto_config(code: &CSSCode, discover_exchange: bool) -> AutoConf
     }
 }
 
-/// Verification mode of a physical qubit `X <-> Z` sector-exchange certificate (`CODE-W5-AM1`).
+/// Verification mode of a physical qubit `X <-> Z` sector-exchange certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SectorExchangeMode {
     /// Exact original-row bijections preserving empty and duplicate row multiplicities:
@@ -153,7 +145,7 @@ impl ExchangeDirection {
     }
 }
 
-/// Independently verifiable physical `X <-> Z` sector-exchange certificate (`CODE-W5-AM1`).
+/// Independently verifiable physical `X <-> Z` sector-exchange certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SectorExchangeCert {
     pub qubit_perm: Vec<usize>,
@@ -320,7 +312,7 @@ pub struct DiscoveredSymmetry {
     pub new_generators: usize,
     /// Verified sector-exchange permutation `tau` (`tau(row(H_X)) = row(H_Z)` and vice versa).
     pub sector_exchange: Option<Vec<usize>>,
-    /// Full independently verified sector-exchange certificate (`CODE-W5-AM1`).
+    /// Full independently verified sector-exchange certificate.
     pub sector_exchange_cert: Option<SectorExchangeCert>,
     /// Whether `sector_exchange` was newly discovered by `A2b`.
     pub discovered_exchange: bool,
@@ -426,7 +418,7 @@ impl TannerGraph {
         }
     }
 
-    /// Build a two-hub colored Tanner graph (`CODE-W5-AM1`) on `nv = n + mx + mz + 2` vertices:
+    /// Build a two-hub colored Tanner graph on `nv = n + mx + mz + 2` vertices:
     /// - `0..n` = qubits
     /// - `n..n+mx` = X checks (each connected to its qubits AND to `hub_x = n + mx + mz`)
     /// - `n+mx..n+mx+mz` = Z checks (each connected to its qubits AND to `hub_z = n + mx + mz + 1`)
@@ -617,8 +609,8 @@ fn sort_dedup_canonical(rows: &mut Vec<BitVec>) {
     rows.dedup();
 }
 
-/// Exact basis-independent minimal-spanning-weight canonicalization for `rank <= 15`
-/// (`Theorem W26-SymCanon.1`, `out_w26_sym_canon:86-154` + pre-materialization edge cap).
+/// Canonicalize rows by the minimum spanning weight at rank at most 15.
+/// Cap the number of edges before allocating the output.
 fn exact_sector_rows_w26(n: usize, basis: &F2Basis) -> Option<Vec<BitVec>> {
     let rank = basis.rank();
     if rank == 0 {
@@ -852,7 +844,7 @@ fn collect_overlap_component_sums(
 }
 
 /// Step 1 (`O(|E|)`): recover missing checks via component sums (raw `>=1`, raw `>=2`, strict
-/// interior `deg1 == 0`, and non-private core `2 * deg1 <= wt` fixing `out_w26_sym_canon:36-48`)
+/// interior `deg1 == 0`, and non-private core `2 * deg1 <= wt`)
 /// plus GF(2)-verified coordinate-equivariant degree-shell indicators (`basis.contains`).
 fn recover_component_and_degree_checks_w26(
     n: usize,
@@ -1237,11 +1229,8 @@ fn filter_to_minimal_spanning_weight(n: usize, rows: &mut Vec<BitVec>, basis: &F
     false
 }
 
-/// Addendum 18c / `W27-BI.1` (`out_w27bi:54-175`): Clock-free (`Cond W21-SHARD-1`), zero-bloat,
-/// `same_span`-verified stabilizer presentation healer for basis-scrambled / RREF (`Trigger A`) and
-/// stripped-translate (`Trigger B`) tasks under `w26_sym_canon == true`.
-/// Preserves every already `G`-invariant presentation (and every `raw_max <= 16` `gens.is_empty()`
-/// presentation) completely untouched (`0` row/order/duplicate changes on unscrambled codes!).
+/// Restore sparse or symmetry-related stabilizers after a basis change or removal of translates.
+/// Verify equality of row spaces and preserve an already invariant presentation.
 pub fn heal_problem_stabilizers_w26(prob: &mut crate::lp::SectorProblem) {
     use std::collections::BTreeSet;
 
@@ -1454,7 +1443,7 @@ struct RefineScratch {
     touched_cells: Vec<u32>,
     cell_marked: Vec<u32>,
     mark_epoch: u32,
-    // `CODE-W6-N1a`: per-cell sparse touched-vertex linked list (`O(k)` refinement without scanning untouched verts).
+    // Per-cell sparse touched-vertex linked list (`O(k)` refinement without scanning untouched verts).
     cell_touch_head: Vec<u32>,
     cell_touch_cnt: Vec<u32>,
     cell_max_cnt: Vec<u32>,
@@ -1464,7 +1453,7 @@ struct RefineScratch {
     // Per-cell bucket scratch & counting-sort output buffer
     cell_verts: Vec<u32>,
     sort_buf: Vec<u32>,
-    // Deterministic clock-free refinement work counter (`Cond W21-SHARD-1`).
+    // Deterministic clock-free refinement work counter.
     work_steps: u64,
 }
 
@@ -1489,7 +1478,7 @@ impl RefineScratch {
     }
 }
 
-/// Trace-prefix mode for lossless `CODE-W6-F2` early abort during `Partition::refine`.
+/// Trace-prefix mode for early exit on a mismatched split during `Partition::refine`.
 enum RefineTraceMode<'a> {
     Ignore,
     Record(&'a mut Vec<u64>),
@@ -1621,7 +1610,7 @@ impl Partition {
             .expect("Ignore trace mode never aborts")
     }
 
-    /// Equitable refinement recording exact split-event tokens into `trace_out` (`CODE-W6-F2`).
+    /// Equitable refinement recording exact split-event tokens into `trace_out`.
     fn refine_recording(
         &mut self,
         graph: &TannerGraph,
@@ -1639,9 +1628,8 @@ impl Partition {
         .expect("Record trace mode never aborts")
     }
 
-    /// Equitable refinement with lossless trace-prefix early abort (`CODE-W6-F2`).
-    /// Immediately aborts (cleaning ALL `scratch.cnt` and `scratch.in_worklist` entries per `#208`)
-    /// on the first split event differing from `expected_trace`, returning `None`.
+    /// Refine until a split differs from the expected trace. In that case,
+    /// clear all temporary counters and worklist marks and return None.
     fn refine_matching(
         &mut self,
         graph: &TannerGraph,
@@ -1657,8 +1645,8 @@ impl Partition {
         )
     }
 
-    /// `CODE-W6-N1a` (`O(k)` sparse in-place cell splitting + 65-bin counting sort) +
-    /// `CODE-W6-F2` (lossless trace-prefix early abort with guaranteed scratch cleanup).
+    /// Split sparse cells in place with a 65-bin counting sort. On a trace mismatch,
+    /// clear the scratch space before returning.
     fn refine_inner(
         &mut self,
         graph: &TannerGraph,
@@ -1731,7 +1719,7 @@ impl Partition {
                 }
             }
 
-            // Sort touched cells canonically so trace_hash & split order are 100% deterministic!
+            // Visit touched cells in canonical order so split order and trace hashes are deterministic.
             scratch.touched_cells.sort_unstable();
 
             'cells: for i in 0..scratch.touched_cells.len() {
@@ -1754,7 +1742,7 @@ impl Partition {
                 let mut cur = c_start;
 
                 if k < c_len {
-                    // Sparse `O(k)` path (`CODE-W6-N1a`): strictly non-uniform because `z_len = c_len - k > 0`
+                    // Sparse `O(k)` path: strictly non-uniform because `z_len = c_len - k > 0`
                     // untouched vertices have `cnt == 0` while `k > 0` touched vertices have `cnt >= 1`!
                     let z_len = c_len - k;
                     let tail_start = c_start + z_len;
@@ -2136,8 +2124,7 @@ pub fn wl_qubit_cells(code: &CSSCode) -> Vec<Vec<usize>> {
     wl_qubit_cells_w26(code, false)
 }
 
-/// Addendum 18c / `W27-BC` (`Theorem W27-BC.1`): 1-WL qubit color cells on either raw or
-/// `W26-SymCanon`-canonicalized Tanner graph.
+/// Compute qubit color classes by one-dimensional Weisfeiler–Leman refinement on the raw or canonicalized Tanner graph.
 pub fn wl_qubit_cells_w26(code: &CSSCode, w26_sym_canon: bool) -> Vec<Vec<usize>> {
     let graph = if w26_sym_canon {
         let (hx, hz) = canonicalize_code_rows_w26(code);
@@ -2222,9 +2209,7 @@ pub fn discover_symmetries(code: &CSSCode, cfg: AutoConfig) -> DiscoveredSymmetr
     }
     let _ = root_pi.refine(&graph, &init_splitters, &mut scratch);
 
-    // Build leftmost base path to discrete leaf `base_leaf` with edge-scaled deterministic
-    // work budget (`CODE-W5-N3`, capped cleanly so large unsymmetrized codes like `code4/5/24`
-    // complete their base path while declared cyclic codes stay fast).
+    // Find the leftmost discrete leaf with a deterministic work budget scaled to the edge count.
     let a2a_edges = graph.adj.len() as u64;
     let has_declared_sym = code.cyclic_period > 1 || !code.symmetry_generators.is_empty();
     let a2a_base_limit = if has_declared_sym {
@@ -2341,7 +2326,7 @@ pub fn discover_symmetries(code: &CSSCode, cfg: AutoConfig) -> DiscoveredSymmetr
     } else {
         u64::MAX
     };
-    // Pre-hash original nonzero rows for O(|E|) zero-trust raw-row-set generator verification
+    // Pre-hash original nonzero rows for O(|E|) raw-row-set generator verification
     // (preserving both `H_X` and `H_Z` row sets immediately implies `R_X`/`R_Z` invariance;
     // falls back to full `validate_generators` GF(2) span check for non-raw basis automorphisms).
     let raw_hx_set: HashSet<&BitVec> = code.hx.iter().collect();
@@ -2373,7 +2358,7 @@ pub fn discover_symmetries(code: &CSSCode, cfg: AutoConfig) -> DiscoveredSymmetr
             let b_l = base_verts[l];
             let members = pi_levels[l].cell_members_sorted(target_cells[l]);
 
-            // Maintain orbit of `b_l` and Theorem `A2.4` closed `done` set (b_l orbit + failed orbits)
+            // Maintain orbit of `b_l` and the closed `done` set (b_l orbit + failed orbits)
             // under generators fixing `b_0..b_{l-1}` (`full_level_gens`).
             let mut orbit = vec![false; graph.nv];
             let mut queue = vec![b_l];
@@ -2415,7 +2400,7 @@ pub fn discover_symmetries(code: &CSSCode, cfg: AutoConfig) -> DiscoveredSymmetr
                     &base_traces[l],
                 );
                 if matched_hash != Some(trace_hashes[l]) {
-                    // Theorem A2.4: entire orbit of failed `c` under `full_level_gens` also fails!
+                    // The entire orbit of failed `c` under `full_level_gens` also fails!
                     done[c as usize] = true;
                     queue.push(c);
                     expand_orbit(&mut queue, &mut done, &full_level_gens);
@@ -2435,7 +2420,7 @@ pub fn discover_symmetries(code: &CSSCode, cfg: AutoConfig) -> DiscoveredSymmetr
                     a2a_work_limit,
                     clock_deadline,
                 ) {
-                    // Extract qubit restriction `gamma` and pass through ZERO-TRUST verification gate
+                    // Extract qubit restriction `gamma` and verify the induced action on the original rows
                     // (fast O(|E|) bijection + raw-row-set invariance, falling back to full GF(2) span check).
                     let gamma: Vec<usize> = full_perm[..code.n].iter().map(|&x| x as usize).collect();
                     let gamma_ok = gen_set.contains(&gamma)
@@ -2484,7 +2469,7 @@ pub fn discover_symmetries(code: &CSSCode, cfg: AutoConfig) -> DiscoveredSymmetr
                         expand_orbit(&mut queue, &mut done, &full_level_gens);
                     }
                 } else {
-                    // Theorem A2.4: entire orbit of failed `c` under `full_level_gens` also fails!
+                    // The entire orbit of failed `c` under `full_level_gens` also fails!
                     done[c as usize] = true;
                     queue.push(c);
                     expand_orbit(&mut queue, &mut done, &full_level_gens);
@@ -2493,7 +2478,7 @@ pub fn discover_symmetries(code: &CSSCode, cfg: AutoConfig) -> DiscoveredSymmetr
         }
     }
 
-    // Automatic Sector-Exchange Discovery (`A2b` / `CODE-W5-AM1`):
+    // Automatic Sector-Exchange Discovery:
     // 1. Independently validate any declared `code.sector_exchange` against original matrices.
     // 2. If uncertified and requested, run the general two-hub (`hub_x <-> hub_z`, 1 global qubit
     //    color, check multiplicity colors) sector-exchange finder with scaled deterministic work
@@ -2537,10 +2522,9 @@ pub fn discover_symmetries(code: &CSSCode, cfg: AutoConfig) -> DiscoveredSymmetr
     }
 }
 
-/// Independent zero-trust verification of a raw original-row sector-exchange certificate
-/// (`CODE-W5-AM1`). Checks bijections on `tau`, `x_to_z`, and `z_to_x`, and verifies BOTH
-/// `hx[i].permute(tau) == hz[x_to_z[i]]` AND `hz[j].permute(tau) == hx[z_to_x[j]]` with the
-/// SAME physical qubit permutation `tau` (preserving empty and duplicate row multiplicities).
+/// Check the qubit and row bijections on the original X and Z row lists. The same
+/// qubit permutation must carry each X row to its assigned Z row and each Z row
+/// to its assigned X row, preserving multiplicities of empty and duplicate rows.
 pub fn verify_sector_exchange_row_map(
     code: &CSSCode,
     tau: &[usize],
@@ -2573,8 +2557,7 @@ pub fn verify_sector_exchange_row_map(
     true
 }
 
-/// Independent zero-trust GF(2) row-space verification of a sector-exchange permutation `tau`
-/// in BOTH directions using the SAME physical qubit permutation `tau` (Theorem `A2.2` / `CODE-W5-AM1`).
+/// Check both row-space inclusions using the same physical qubit permutation.
 pub fn verify_sector_exchange_span(code: &CSSCode, tau: &[usize]) -> bool {
     if validate_permutation(tau, code.n, "sector_exchange").is_err() {
         return false;
@@ -2603,12 +2586,12 @@ pub fn verify_sector_exchange_span(code: &CSSCode, tau: &[usize]) -> bool {
     bxp.same_span(&code.bz) && bzp.same_span(&code.bx)
 }
 
-/// Zero-trust GF(2) verification of a sector-exchange permutation `tau` (Theorem `A2.2`).
+/// Verify a sector-exchange permutation over GF(2).
 pub fn verify_sector_exchange(code: &CSSCode, tau: &[usize]) -> bool {
     verify_sector_exchange_span(code, tau)
 }
 
-/// Independent zero-trust verifier for a full `SectorExchangeCert` (rechecks canonical digest
+/// Independent verifier for a full `SectorExchangeCert` (rechecks canonical digest
 /// and dispatches strictly to raw original-row verification or full bidirectional GF(2) span check).
 pub fn verify_sector_exchange_cert(code: &CSSCode, cert: &SectorExchangeCert) -> bool {
     let expected = SectorExchangeCert::compute_digest(&cert.qubit_perm, &cert.mode);
@@ -2729,7 +2712,7 @@ pub fn transfer_witness_via_exchange(
     Ok((mapped, to_sector))
 }
 
-/// Orbit-pruned recursive isomorphism search on the two-hub graph (`CODE-W5-AM1`).
+/// Orbit-pruned recursive isomorphism search on the two-hub graph.
 #[allow(clippy::too_many_arguments)]
 fn find_two_hub_matching_leaf(
     graph: &TannerGraph,
@@ -2840,7 +2823,7 @@ fn find_two_hub_matching_leaf(
     None
 }
 
-/// Single unified aggregate budget ledger for `discover_sector_exchange_am1` (`CODE-W6-SEAL0`).
+/// Single unified aggregate budget ledger for `discover_sector_exchange_am1`.
 /// Charged across Gram/preparation, graph construction, BOTH root refinements, raw, exact-span,
 /// canonical, overlap-cluster enrichment attempts, and physical verification without ever resetting
 /// between presentations. Distinct from `A2a` compatibility accounting.
@@ -3129,7 +3112,7 @@ fn search_two_hub_exchange(
     res
 }
 
-/// Overlap-cluster low-weight enrichment (`CODE-W5-AM1`):
+/// Overlap-cluster low-weight enrichment:
 /// Connects rows sharing `>= threshold` qubits; for each cluster of size `2..=12`, enumerates all
 /// nonzero XOR sums of weight `<= w_cap` (coordinate-permutation equivariant, strictly bounded).
 fn enrich_overlap_clusters_am1(
@@ -3240,7 +3223,7 @@ fn enrich_overlap_clusters_am1(
 }
 
 /// Exact GF(2) Gram-matrix rank `rank(H * H^T) = dim(R / (R cap R^perp))`, invariant under
-/// every physical qubit permutation and every row-basis change (`CODE-W5-AM1` fast-bailout).
+/// every physical qubit permutation and every row-basis change.
 fn sparse_gram_rank_f2(n: usize, rows: &[BitVec]) -> usize {
     let m = rows.len();
     if m == 0 {
@@ -3270,7 +3253,7 @@ fn sparse_gram_rank_f2(n: usize, rows: &[BitVec]) -> usize {
     basis.rank()
 }
 
-/// General two-hub `X <-> Z` sector-exchange finder (`CODE-W5-AM1`):
+/// General two-hub `X <-> Z` sector-exchange finder:
 /// 1. Raw original-row two-hub search (preserving duplicate & empty row multiplicities).
 /// 2. If uncertified and ranks match: bounded small-rank exact span, `W26-SymCanon` canonical rows
 ///    (when enabled), and bounded overlap-cluster low-weight enrichment (`code30` + basis-shifted codes).
@@ -3697,7 +3680,7 @@ fn are_stripes_isomorphic_on_rows(
         return false;
     }
 
-    // Lift known `gens2` onto `g2` for Theorem `A2.4` level-0 orbit pruning.
+    // Lift known `gens2` onto `g2` for level-0 orbit pruning.
     let mut lifted_g2: Vec<Vec<u32>> = Vec::new();
     if !gens2.is_empty() {
         let mut x_map: HashMap<&[u32], u32> = HashMap::with_capacity(g2.mx);
@@ -3764,7 +3747,7 @@ fn are_stripes_isomorphic_on_rows(
         }
     }
 
-    // Zero-trust GF(2) verification closure on ORIGINAL `(h1_raw, s1_raw)` vs `(h2_raw, s2_raw)`.
+    // GF(2) verification closure on ORIGINAL `(h1_raw, s1_raw)` vs `(h2_raw, s2_raw)`.
     let verify_psi = |iso_perm: &[u32]| -> bool {
         let psi: Vec<usize> = iso_perm[..n].iter().map(|&x| x as usize).collect();
         if validate_permutation(&psi, n, "stripe_iso").is_err() {
@@ -3863,10 +3846,8 @@ fn are_stripes_isomorphic_on_rows(
     false
 }
 
-/// Wave 7 `W7-A2` (`Cond A5a-SS-3, 6`, Theorem `A5.5`):
-/// Zero-trust stripe-to-stripe isomorphism detector within the same CSS sector.
-/// Returns `true` ONLY after explicitly verifying a qubit bijection `psi` with
-/// `same_span(psi(h1), h2) && same_span(psi(s1), s2)` over GF(2)!
+/// Test isomorphism between stripes in one CSS sector by checking a qubit bijection
+/// against the check and stabilizer row spaces over GF(2).
 pub fn are_stripes_isomorphic(
     n1: usize,
     h1: &[BitVec],
@@ -3879,8 +3860,8 @@ pub fn are_stripes_isomorphic(
     are_stripes_isomorphic_w26(n1, h1, s1, n2, h2, s2, gens2, false)
 }
 
-/// Addendum 18c / `W27-BC` (`Theorem W27-BC.1`): Clock-free (`Cond W21-SHARD-1`) two-stage
-/// stripe isomorphism detector with canonical RREF-invariant fallback when `w26_sym_canon == true`.
+/// Test stripe isomorphism with deterministic refinement budgets, using a canonical
+/// row-space fallback when w26_sym_canon is enabled.
 #[allow(clippy::too_many_arguments)]
 pub fn are_stripes_isomorphic_w26(
     n1: usize,
@@ -3905,9 +3886,7 @@ pub fn are_stripes_isomorphic_w26(
     )
 }
 
-/// Wave 28 `W28-SymFast` (`Theorem W28-5c.3`): Zero-drift per-stripe memoization for
-/// `are_stripes_isomorphic_w26_cfg` with exact `(rank_h, rank_s)` pre-filtering and lazy
-/// `canonicalize_sector_w26` evaluation (`<= 2S` total canonicalizations across `S` stripes!).
+/// Cache stripe ranks and canonicalize each stripe on demand for repeated isomorphism tests.
 pub struct PreparedStripeIso<'a> {
     pub n: usize,
     pub h_raw: &'a [BitVec],
@@ -3956,7 +3935,7 @@ impl<'a> PreparedStripeIso<'a> {
     }
 }
 
-/// Wave 28 `W28-SymFast`: Exact zero-drift prepared stripe isomorphism check.
+/// Check stripe isomorphism using cached data.
 pub fn are_stripes_isomorphic_prepared(
     a: &PreparedStripeIso<'_>,
     b: &PreparedStripeIso<'_>,
@@ -4021,7 +4000,7 @@ pub fn are_stripes_isomorphic_w26_cfg(
 }
 
 /// Filter generators for `--profile lp` keeping ALL generators that preserve both LP tensor
-/// blocks (`< first_sites` vs `>= first_sites`) (`A2-LP-Split`, Theorem `A1.1`).
+/// blocks (`< first_sites` vs `>= first_sites`).
 ///
 /// `lp_sector_problems` passes all block-preserving generators to `Z/X-anchor` and restricts
 /// to stripe-preserving generators only when inducing `local_generators` for `Z/X-stripe`.
@@ -4042,7 +4021,7 @@ pub fn filter_lp_block_generators(code: &CSSCode, generators: &[Vec<usize>]) -> 
 }
 
 /// Filter generators for `--profile lp` so every generator preserves both LP tensor blocks
-/// and induces a uniform action across LP stripes (per `verify/soundness_audit.md` `A2a/b`).
+/// and induces a uniform action across LP stripes.
 pub fn filter_lp_compatible_generators(code: &CSSCode, generators: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let Some(ref lp) = code.lp_layout else {
         return generators.to_vec();

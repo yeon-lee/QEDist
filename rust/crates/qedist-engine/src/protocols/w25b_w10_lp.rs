@@ -1,4 +1,4 @@
-//! Wave 25B `G02a/c` & `G03b` (`w25b_alg_synthesis_carbon.md §2.4`):
+//! Derived checks and quotient cuts for LP codes.
 //! - **`W25DerivedHxPairs` (`G02a`)**: Zero-`m`-change static top-`K` short pair-XOR miner for
 //!   `max_row in 9..=10` (`|h_r ^ h_s| <= (max_row - 2).min(8)`). Evaluates `unsat(r) ^ unsat(s)`
 //!   dynamically on the fly (`0` stale-RHS risk across pushes/restarts/rollbacks, `Fixture 4`!),
@@ -1391,7 +1391,6 @@ impl W25bQuotientCuts {
         }
     }
 
-    /// Wave 26 `W26-R1` (`wave26_routes_carbon_astra.md` v2 + `out_w27h:19-92`):
     /// Generalized regular-action BFS (full `n`-site collision verification, covering cyclic,
     /// 2-gen Abelian, and non-Abelian `SmallGroup(186, 3)`) + `short_pairs26` (`wt <= 16`
     /// overlapping 2-row checks including prime-`g` `514-32-38` / `406-8-35`), merged via `offer26`

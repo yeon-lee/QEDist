@@ -1547,7 +1547,7 @@ mod tests {
 
     #[test]
     fn bzrref_stage_b_rank_deficient_trailing_block_preserves_valid_witness() {
-        // Adversarial rank-deficient test (`turnkey_spec_w33_bounds.md §6.2d`):
+        // Rank-deficient trailing-block regression:
         // Residual space `x = (u, v, u ^ v, u ^ v)` (`nu = 2`) has weight-2 solution `(1, 1, 0, 0)`!
         // Checks on `n = 5` (select site 4 -> c0 unsat? Use satisfied checks with site 4 making c2 unsat):
         //   c0 = [0, 1, 2] (sat -> x_2 = x_0 ^ x_1)
@@ -1773,7 +1773,7 @@ impl BzInputs<'_> {
     /// RREF column list so precount and construction observe the same sites.
     fn eligible_word(&self, i: usize) -> u64 {
         let price = if !self.valid_dual {
-            // Never apply D4/D2 priced masks when dual certification failed (#52 audit guard).
+            // Never apply D4/D2 priced masks when dual certification failed.
             u64::MAX
         } else {
             match self.loads {

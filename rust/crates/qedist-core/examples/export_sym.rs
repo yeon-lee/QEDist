@@ -1,4 +1,4 @@
-//! Fast standalone symmetry-generator JSON exporter for Addendum 18m (`#1400/#1401`).
+//! Export verified symmetry generators as JSON.
 //!
 //! Depends ONLY on `qedist-core` + `serde_json` (`< 3s` compile on a compute node).
 //!

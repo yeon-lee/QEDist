@@ -146,6 +146,126 @@ fn multithread_matches_singlethread_node_count_on_exclusion() {
 }
 
 #[test]
+fn dfs_node_cap_is_shared_across_workers_and_frontier_expansion() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../examples/catalogue/paper/QGPU-8-7.json");
+    let code = CSSCode::load_json_file(&path).unwrap();
+    for symmetry in [false, true] {
+        let prob = SectorProblem::whole(&code, Sector::X, symmetry);
+        let csr = CsrCode::from_sector_problem(&prob).unwrap();
+        let config = SolverConfig {
+            cutoff: 6,
+            // With symmetry, the shard forces preparation of a larger frontier.
+            shard_index: symmetry.then_some(0),
+            shard_total: symmetry.then_some(2),
+            ..Default::default()
+        };
+        let baseline = run_protocol_by_name("P0", &csr, &config).unwrap();
+        assert_eq!(baseline.status, SearchStatus::Excluded);
+        assert!(baseline.stats.nodes > 2);
+        for threads in [1, 4, 8] {
+            for cap in [0, 1, baseline.stats.nodes / 2, baseline.stats.nodes] {
+                let capped = SolverConfig { threads, node_cap: cap, ..config.clone() };
+                let result = run_protocol_by_name("P0", &csr, &capped).unwrap();
+                assert_eq!(result.stats.nodes, cap, "symmetry={symmetry}, threads={threads}");
+                if cap == baseline.stats.nodes {
+                    assert_eq!(result.status, SearchStatus::Excluded);
+                    assert_eq!(result.stop_reason, None);
+                } else {
+                    assert_eq!(result.status, SearchStatus::Incomplete);
+                    assert_eq!(result.stop_reason, Some("node_cap"));
+                    assert!(result.completed_frontier_tasks < result.total_frontier_tasks);
+                    assert!(result.certified_exclusion_floor().is_none());
+                }
+            }
+        }
+        let expired = SolverConfig { time_limit_secs: 0.0, ..config };
+        let timed = run_protocol_by_name("P0", &csr, &expired).unwrap();
+        assert_eq!(timed.status, SearchStatus::Incomplete);
+        assert_eq!(timed.stop_reason, Some("timeout"));
+    }
+}
+
+#[test]
+fn node_capped_checkpoint_reports_partial_work_and_resumes_exactly() {
+    use std::sync::{Arc, Mutex};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../examples/catalogue/paper/QGPU-8-7.json");
+    let code = CSSCode::load_json_file(&path).unwrap();
+    let prob = SectorProblem::whole(&code, Sector::X, false);
+    let csr = CsrCode::from_sector_problem(&prob).unwrap();
+    let config = SolverConfig { cutoff: 6, threads: 4, ..Default::default() };
+    let baseline = run_protocol_by_name("P0", &csr, &config).unwrap();
+    let path = std::env::temp_dir()
+        .join(format!("qedist-budget-roots-{}.json", std::process::id()));
+    let run = |node_cap, resume| {
+        let db = qedist_engine::Checkpoint::open(&path, resume).unwrap();
+        let checkpoint = qedist_engine::CheckpointHandle {
+            db: Arc::new(Mutex::new(db)),
+            sector_key: "0:X".into(),
+            protocol_token: "P0".into(),
+        };
+        let cfg = SolverConfig {
+            checkpoint: Some(checkpoint),
+            node_cap,
+            ..config.clone()
+        };
+        run_protocol_by_name("P0", &csr, &cfg).unwrap()
+    };
+    let partial = run(500, false);
+    assert_eq!(partial.status, SearchStatus::Incomplete);
+    assert_eq!(partial.stats.nodes, 500);
+    assert_eq!(partial.stop_reason, Some("node_cap"));
+    let resumed = run(u64::MAX, true);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(resumed.status, SearchStatus::Excluded);
+    assert_eq!(resumed.stats.nodes, baseline.stats.nodes);
+    assert_eq!(resumed.completed_frontier_tasks, resumed.total_frontier_tasks);
+}
+
+#[test]
+fn inherited_shard_replays_direct_frontier_with_root_stabilizers() {
+    // S6 permutes six Steane blocks. Fixing one site still permutes five other blocks.
+    let mut h = Vec::new();
+    for block in 0..6 {
+        for row in [[0, 2, 4, 6], [1, 2, 5, 6], [3, 4, 5, 6]] {
+            h.push(row.map(|q| 7 * block + q).to_vec());
+        }
+    }
+    let rotate = (0..42).map(|q| (q + 7) % 42).collect();
+    let swap = (0..42).map(|q| match q / 7 {
+        0 => q + 7,
+        1 => q - 7,
+        _ => q,
+    }).collect();
+    let code = CSSCode::from_sparse(None, 42, &h, &h, 1, vec![rotate, swap], None, &[], &[], None).unwrap();
+    let prob = SectorProblem::whole(&code, Sector::X, true);
+    let csr = CsrCode::from_sector_problem(&prob).unwrap();
+    assert!(qedist_engine::protocols::a1::A1bProtocol::build(&csr).has_large_stabilizer(4));
+    for index in 0..2 {
+        let direct = SolverConfig {
+            cutoff: 2,
+            shard_index: Some(index),
+            shard_total: Some(2),
+            ..Default::default()
+        };
+        let inherited = SolverConfig {
+            shard_index: None,
+            shard_total: None,
+            shard_chain: vec![(index, 2)],
+            ..direct.clone()
+        };
+        let run = |cfg| qedist_engine::protocols::run_sector_problem_by_name("w25b-cpu", &prob, cfg).unwrap();
+        let a = run(&direct);
+        let b = run(&inherited);
+        assert_eq!((a.status, b.status), (SearchStatus::Excluded, SearchStatus::Excluded));
+        assert_eq!(a.total_frontier_tasks, b.total_frontier_tasks);
+        assert_eq!(a.stats.nodes, b.stats.nodes);
+        assert!(a.total_frontier_tasks > 0);
+    }
+}
+
+#[test]
 fn isa_tiers_produce_bit_identical_nodes_and_prunes() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../examples/catalogue/paper/QGPU-8-7.json");

@@ -7,8 +7,8 @@
 //! - **Dense fixed-width SIMD bitboards (`DENSE_W = 4, 8, 16`) + sparse word-chunk fallback (`DENSE_W = 0`)**:
 //!   unrolled branchless AVX2/AVX-512 packing, 2-bit `fractional=2`, and single-pass non-destructive `even_bound_d2`.
 //! - **Unified 4-byte `var_checks_packed` + zero-chase signed `stab_slack` + dirty-tracked `site_check_mask` MIS**.
-//! - **Top-of-stack lazy work-stealing split**: checked every 256 nodes at ANY depth; splits the
-//!   shallowest active frame whenever `idle_workers > 0`, preserving exact `nodes(T) == nodes(1)`!
+//! - Work stealing checks for an idle worker and transfers remaining sibling branches
+//!   from a shallow active frame.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -26,6 +26,36 @@ use crate::state::{
     WitnessTraceReport,
 };
 
+/// One finite DFS allowance per solve, shared by frontier expansion and every worker.
+/// The default unlimited search bypasses this counter entirely.
+pub(crate) struct NodeBudget {
+    remaining: AtomicU64,
+    refused: AtomicBool,
+}
+
+impl NodeBudget {
+    pub(crate) fn for_cap(cap: u64) -> Option<Self> {
+        (cap != u64::MAX).then(|| Self {
+            remaining: AtomicU64::new(cap),
+            refused: AtomicBool::new(false),
+        })
+    }
+
+    fn take(&self) -> bool {
+        let claimed = self.remaining
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok();
+        if !claimed {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        claimed
+    }
+
+    pub(crate) fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+}
+
 /// Runtime context shared (read-only / atomic) across DFS calls.
 pub struct DfsContext<'a, P: SearchProtocol> {
     pub code: &'a CsrCode,
@@ -34,6 +64,7 @@ pub struct DfsContext<'a, P: SearchProtocol> {
     pub isa_level: IsaLevel,
     pub start: Instant,
     pub global_stop: &'a AtomicBool,
+    pub(crate) node_budget: Option<&'a NodeBudget>,
     // Optional multicore work-stealing controls (`None` on single-thread zero-overhead path).
     pub idle_workers: Option<&'a AtomicUsize>,
     pub parked_workers: Option<&'a AtomicUsize>,
@@ -296,7 +327,7 @@ unsafe fn zmm12_16_words<const W: usize>(
     }
 }
 
-/// `W25-CPU-Deep-Final` Module `M4` + Astra Max `#119`: pure AVX-512F 2-ZMM zero-gather
+/// Pure AVX-512F 2-ZMM zero-gather
 /// 8-site bitboard probe for `W in {12, 16}` (`ZERO` `avx512vl/bw/dq`, `ZERO` gathers, `ZERO` `_pext_`/`_pdep_`).
 /// Caller guarantees `(code.n >> 6) < W` and `hr_full.len() >= 8` (sentinel `code.n` has bit `0`).
 #[cfg(target_arch = "x86_64")]
@@ -1758,7 +1789,6 @@ fn try_s11d<const DENSE_W: usize>(
     S11dResult::Miss
 }
 
-/// Wave 22 `W22-L1-Hybrid` (`Cond W22-SOL-1..11`, `Cond W22-ASTRA-6..7`):
 /// shared non-generic predicate selecting L1d-hot `hr_fixed` hybrid row scans over dense bitboards.
 #[inline(always)]
 fn fixed_dense_rows(dw: usize, n: usize, m: usize, slot: u8, w22_l1_hybrid: bool) -> bool {
@@ -1829,7 +1859,6 @@ fn even_attempt_fixed_body<const SLOT: usize>(
     let mut n_undo_g2 = 0usize;
 
     // Add `row` via live-bit `while m != 0` (`W8-C3`: zero sentinel STLF stalls; `Cond W7-HW-2b`: skip `g2 == 1`!).
-    // Wave 22 `W22-L1-Hybrid` 2-phase `G2-First` (`Cond W22-SOL-9..11`, `Cond W22-ASTRA-7`):
     // defer `load_ge1` updates past `oi == 0` probe when `g2_first && num_over > 0`.
     let m_row_orig = state.avail_word(code, row);
     let mut row_g1_pending = false;
@@ -3108,7 +3137,7 @@ fn record_even_call(even_called: &mut Option<&mut bool>, result: bool) -> bool {
 
 /// Pure-SIMD Wave 5.5c (`#160`) fused non-destructive 2-bit bitboard `even_bound` for `D == 2`:
 /// - **`DENSE_W > 0` (`4`, `8`, `12`, `16`)**: stack `[u64; DENSE_W]` in YMM/ZMM registers +
-///   `d2_any` / `d2_col` / `d2_over` (`Astra Max #98`) + zero-cost `n_fit == 1` `S11-MinC`!
+///   `d2_any` / `d2_col` / `d2_over` and the `n_fit == 1` `S11-MinC` case.
 /// - **`DENSE_W == 0` & `W16-CPU-2b` (`DENSE_W >= 40`)**: zero-copy `even_attempt_fixed` +
 ///   AoS `RowChunk` (`USE_CHUNKS = true`) or single-loop `for_each_avail_site` +
 ///   zero-rollback `j1_sat: [u32; 32]` `S11b` 2-hop probe (`Cond W5-HW-6a/b`)!
@@ -3493,7 +3522,7 @@ fn even_bound_d2<
                             }
                         }
                     } else {
-                        // `Astra Max #98`: zero-`popcnt` YMM/ZMM capped overload scan (`0` drift).
+                        // Zero-`popcnt` YMM/ZMM capped overload scan (`0` drift).
                         let row_bits = unsafe { as_arr::<DENSE_W>(code.dense_row(row)) };
                         let ge2 = unsafe { as_arr::<DENSE_W>(&state.load_ge2) };
                         let mut pending = [0u16; 16];
@@ -5533,7 +5562,7 @@ fn opts_sort_gt16(
     opts.sort_unstable_by_key(|&o| opt_sort_key(o, tie_anchor, use_b2_first, d4_b0, d4_b1, d4_b2));
 }
 
-/// Astra Max `#107 v2` (`U2`): exclusion-proof sibling sort prioritizing highest `x_q = 0` dual load
+/// Exclusion-proof sibling sort prioritizing highest `x_q = 0` dual load
 /// (`ordering_load DESC -> score DESC -> site tie`), never `x_q = 1` fail-first `hint_g2 ASC`!
 #[inline(never)]
 fn opts_sort_exclusion(
@@ -5659,6 +5688,13 @@ fn prepare_node<
     let code = ctx.code;
     let config = ctx.config;
 
+    if let Some(budget) = ctx.node_budget {
+        if !budget.take() {
+            state.incomplete = true;
+            ctx.global_stop.store(true, Ordering::Release);
+            return false;
+        }
+    }
     state.stats.nodes += 1;
     let nodes = state.stats.nodes;
     let base_stop_mask = if config.w6.w29_pp1_active_for(code) {
@@ -5700,13 +5736,6 @@ fn prepare_node<
             }
             return false;
         }
-    }
-    if nodes > config.node_cap {
-        if !ctx.global_stop.load(Ordering::Relaxed) {
-            state.incomplete = true;
-            ctx.global_stop.store(true, Ordering::Release);
-        }
-        return false;
     }
 
     let limit = root_effective_w.min(code.n);
@@ -7266,7 +7295,7 @@ fn prepare_node<
         }
     }
 
-    // === Wave-10.2b `NEON-C19-RC-BRANCH` (`#210` Guard #5) ===
+    // Reduced-cost branch hint.
     // Re-verify suggested odd check `r*` from Stage-2 `BoxDual` before overriding `best`.
     let mut rc_branch_active = false;
     if P::ENABLE_W6
@@ -7294,7 +7323,7 @@ fn prepare_node<
         state.w35_rc_branch_row = None;
     }
 
-    // === Wave-10.2b Pillar C: `NEON-C19-SIBLING-FWD` (`#210` Guard #4, `turnkey_w10_lp_pp_neon19.md` §3) ===
+    // Forward deductions to sibling branches.
     // Worker-only unconditional cover reduction + cross-sibling `dead_glob` bans + dependency-first order.
     let mut sibfwd_order = [0u32; 16];
     let mut sibfwd_order_len = 0usize;
@@ -7944,7 +7973,7 @@ fn prepare_node<
 
 /// Top-of-stack lazy DFS split: scans `state.frames` from shallowest downward and peels off
 /// unvisited sibling options `[mid .. opt_end)` into the global injector whenever `idle_workers > 0`.
-/// Exact branch conservation: `nodes(T) == nodes(1)` on all exclusion runs!
+/// Each transferred option belongs to exactly one worker.
 /// Outlined Wave-35 unified `w35_bounds_bridge` post-dual probe (`CG bank`, `Aut/Coset`,
 /// `Quotient-MITM`, `CDCL-XOR leaf`). Returns in ~2 ns when no active engine applies at `(wt, budget)`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -8140,7 +8169,7 @@ pub(crate) fn run_w35_bounds_bridge_hook(
         && config.resume_frontier_loaded.is_none()
         && config.resume_frontier_path.is_none();
 
-    // Wave-12 (`§3` `turnkey_w12_turbo_coker_box.md`): decouple `spd60_want` from `w35_coker60`
+    // Track `spd60_want` independently of `w35_coker60`
     // (so `+w35coker60` alone selects `M1(1b)`-only fast path in `bridge.rs`), drop blind `eff_b <= 24`,
     // and tighten `gap4_cap` to `28` (`7.0` wt).
     let spd60_want = config.w6.w35_spd60 || config.tier.resolved_tier != TierLevel::Tier0;
@@ -8756,7 +8785,7 @@ enum W35SbAction {
 }
 
 /// Outlined Wave-35 Top-Ply Strong Branching (`--w35-strong-branch`, plies `1..=6`,
-/// `minavail >= 3`, `budget >= 12`), sealed with Astra Max Wave-4 rollback isolation:
+/// `minavail >= 3` and `budget >= 12`), with worker-local rollback:
 /// - Exact parent rollback on EVERY exit (`ids[..saved_unsat]`, exact `head`/`tail`/`next` via
 ///   `restore_unsat_degree_buckets`, `load_ge1`/`load_ge2`/`load_dirty`, `used_bitboard_d2`,
 ///   `completion_total`/`denom`, `d4_valid`, `probe_d2_mode`, `s12_exact_wt`) so child scratch
@@ -9193,11 +9222,10 @@ enum W35SibFwdAction {
     Order { sites: [u32; 16], len: usize },
 }
 
-/// Wave-10.2b Pillar C (`turnkey_w10_lp_pp_neon19.md` §3, `#210` Guard #4):
-/// Worker-only `NEON-C19-SIBLING-FWD` unconditional cover reduction + cross-sibling `dead_glob`
+/// Worker-local cover reduction and cross-sibling `dead_glob`
 /// permanent zero-promotion + fixed-point implied-dead cascade + dependency-first sibling ordering.
 ///
-/// Soundness invariants (`Cond NEON-C19-VER-4/5`, `#210` #4):
+/// Soundness invariants:
 /// - Every `v in C` is probed unconditionally under `free_mask & !dead_glob` (NO sibling-zero
 ///   assumptions!) so any proved contradiction is unconditionally parent-valid (`x_v = 0`).
 /// - `forced_ones(u)` records STRICTLY `1`-forced sites (`&state.selected_list[sel_m + 1..]`),
@@ -9388,7 +9416,7 @@ fn try_w35_sibling_fwd(
     state.d4_valid = saved_d4_valid;
     state.used_bitboard_d2 = false;
 
-    // Fixed-point implied-dead cascade (`Cond NEON-C19-VER-4`): if any surviving `u` has a
+    // Fixed-point implied-dead cascade: if any surviving `u` has a
     // `1`-forced site `w` now blocked in `free_mask` (`dead_glob`), `u` is unconditionally dead!
     loop {
         let mut changed = false;
@@ -9734,6 +9762,9 @@ fn try_peel_straggler_subtree<P: SearchProtocol>(
     }
     spawned.fetch_add(1, Ordering::Release);
     active.fetch_add(1, Ordering::AcqRel);
+    if let Some(budget) = ctx.node_budget {
+        budget.remaining.fetch_add(1, Ordering::Relaxed);
+    }
     injector.push(task);
 
     // Undo the entry `stats.nodes += 1` so the peeled node is counted exactly once by its receiver.
@@ -9773,6 +9804,7 @@ pub(crate) fn knuth_probe_csr<P: SearchProtocol>(
     config: &SolverConfig,
     protocol: &P,
     tier_cfg: &crate::tier_controller::TierConfig,
+    probe_start: Instant,
 ) -> Result<crate::tier_controller::KnuthProbeReport, String> {
     let effective_w = if config.use_parity_cutoff && code.parity.even && (config.cutoff % 2 == 1) {
         config.cutoff.saturating_sub(1)
@@ -9790,12 +9822,18 @@ pub(crate) fn knuth_probe_csr<P: SearchProtocol>(
     }
 
     let isa_level = resolve_isa_level(config.force_isa)?;
-    let probe_start = Instant::now();
-    let probe_secs = tier_cfg.probe_secs.clamp(0.05, 60.0);
+    let probe_secs = tier_cfg.probe_secs.clamp(0.0, 60.0).min(config.time_limit_secs);
+    if probe_start.elapsed().as_secs_f64() >= probe_secs {
+        return Ok(crate::tier_controller::KnuthProbeReport {
+            probe_wall_s: probe_start.elapsed().as_secs_f64(),
+            ..Default::default()
+        });
+    }
+    let search_start = Instant::now();
     let max_dives = tier_cfg.probe_max_dives.clamp(8, 4096);
     let global_stop = AtomicBool::new(false);
     let mut probe_cfg = config.clone();
-    probe_cfg.time_limit_secs = probe_secs.max(1.0);
+    probe_cfg.time_limit_secs = probe_secs;
     probe_cfg.node_cap = u64::MAX;
     probe_cfg.heartbeat_secs = 0;
     probe_cfg.checkpoint = None;
@@ -9808,6 +9846,7 @@ pub(crate) fn knuth_probe_csr<P: SearchProtocol>(
         isa_level,
         start: probe_start,
         global_stop: &global_stop,
+        node_budget: None,
         idle_workers: None,
         parked_workers: None,
         injector: None,
@@ -9973,8 +10012,13 @@ pub(crate) fn knuth_probe_csr<P: SearchProtocol>(
     }
 
     let probe_wall_s = probe_start.elapsed().as_secs_f64().max(1e-6);
-    let total_probe_nodes = state.stats.nodes.max(1);
-    let us_per_node = ((probe_wall_s * 1e6) / (total_probe_nodes as f64)).clamp(0.05, 50_000.0);
+    let total_probe_nodes = state.stats.nodes;
+    let us_per_node = if total_probe_nodes == 0 {
+        0.0
+    } else {
+        ((search_start.elapsed().as_secs_f64() * 1e6) / total_probe_nodes as f64)
+            .clamp(0.05, 50_000.0)
+    };
     let estimated_nodes = crate::tier_controller::median_of_means(&dive_estimates);
     let estimated_cpu_h = (estimated_nodes * us_per_node * 1e-6) / 3600.0;
 
@@ -10029,7 +10073,7 @@ fn try_split_shallowest<P: SearchProtocol>(
         return false;
     }
 
-    // Wave 20 `W20-CPU-5` + Wave 25 `T1-5` + Wave 31 `W31-K3`: adaptive burst-steal (`100% nodes(T)==nodes(1)`!).
+    // Choose the number of remaining sibling branches to offer to idle workers.
     let max_peels = super::w31_kernel_layout::adaptive_max_peels(
         ctx.config.w6.w31_soa_align,
         ctx.config.w6.w25_cpu,
@@ -10404,7 +10448,7 @@ fn dfs_iterative<
             unsafe { state.frames.get_unchecked_mut(frame_idx).child = -1 };
             // Wave 25B `G11-2` + `#203`: isolate `wdeg` table across `frame.wt < state.wdeg_min_depth`
             // (covering BOTH `max_split_wt = 2 / wdeg_min_depth = 3` AND `max_split_wt = 4 / wdeg_min_depth = 5`!)
-            // for `100.0000%` exact `nodes(T) == nodes(1)` on all roots!
+            // to keep the replay history within a single task.
             if P::ENABLE_W6
                 && config.w6.w25b_cpu
                 && config.w6.w20_s85_wdeg
@@ -10439,7 +10483,7 @@ fn dfs_iterative<
                 }
             }
             // Wave 28 `W28-4` (`w28_r2b_replay`, `#563` #3): Eq.(1) `probe_split` parent closure +
-            // monotonic sibling replay strictly below `wdeg_min_depth` (`100% nodes(T) == nodes(1)`!).
+            // monotonic sibling replay strictly below `wdeg_min_depth`.
             if P::ENABLE_W6
                 && config.w6.w28_r2b_replay
                 && (frame.wt as usize) >= (state.wdeg_min_depth as usize)
@@ -10464,7 +10508,7 @@ fn dfs_iterative<
                     }
                 }
             }
-            // Astra Max `#99` Batch 2 (`+s18inh`, `#845` §2.1): `S33/S71a`-immune parent D4
+            // `+s18inh` — `S33/S71a`-immune parent D4
             // `Top-b` closure + option-only `RC-0` + bounded `<= 4` `R2` singleton activation!
             // Strictly BEFORE `S24` `probe_sibling_tail`, and NEVER emits into `w28_replay`!
             if P::ENABLE_W6
@@ -11866,7 +11910,7 @@ fn maybe_emit_heartbeat<P: SearchProtocol>(ctx: &DfsContext<'_, P>, nodes: u64) 
 
 /// Wave 20 Addendum 9: Deterministic depth-2/3 frontier expander for `--shard i/M` and few-orbit
 /// deep runs. Calls the existing `prepare_node::<P, SINGLE, 0, false>` instantiation (`0` new
-/// monomorphizations!) so every protocol hook runs unmodified and `nodes(T) == nodes(1)` is preserved.
+/// monomorphizations), so each protocol hook runs normally.
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -11877,6 +11921,8 @@ pub(crate) fn expand_frontier_tasks<P: SearchProtocol>(
     isa_level: IsaLevel,
     start: Instant,
     global_stop: &AtomicBool,
+    node_budget: Option<&NodeBudget>,
+    sharded: bool,
     tasks: &mut Vec<WorkTask>,
     out_stats: &mut SolverStats,
     out_witness: &mut Option<Witness>,
@@ -11891,6 +11937,7 @@ pub(crate) fn expand_frontier_tasks<P: SearchProtocol>(
         isa_level,
         start,
         global_stop,
+        node_budget,
         idle_workers: None,
         parked_workers: None,
         injector: None,
@@ -11948,7 +11995,7 @@ pub(crate) fn expand_frontier_tasks<P: SearchProtocol>(
                 continue;
             }
             if config.w6.w25b_cpu && _level >= 1 {
-                if config.shard_total.is_none() && config.checkpoint.is_none() {
+                if !sharded && config.checkpoint.is_none() {
                     if next.len() + (prev_len - idx_prev) >= target_min_tasks
                         && expand_start.elapsed().as_millis() >= 25
                     {
@@ -11984,7 +12031,7 @@ pub(crate) fn expand_frontier_tasks<P: SearchProtocol>(
                 continue;
             }
             if config.w6.w25b_cpu
-                && config.shard_total.is_some()
+                && sharded
                 && state.a1b_root_has_nontrivial_stab
             {
                 next.push(task);
@@ -11994,8 +12041,8 @@ pub(crate) fn expand_frontier_tasks<P: SearchProtocol>(
             // Wave 28 (`#641` `W25-INT-09` fix): never split any frontier node at `wt >= min_wdeg`
             // (before or after `S1a` forced sites in `prepare_node`) when `w20_s85_wdeg ||
             // w28_r2b_replay || w28_r1_pp1`, matching `try_steal_work`'s `max_split_wt < min_wdeg`
-            // so every `wt >= wdeg_min_depth` subtree runs unsplit (`100.0000% nodes(T) == nodes(1)`,
-            // incl. `+pd2` `S24` sibling pruning at `wt == 3`!).
+            // so every `wt >= wdeg_min_depth` subtree runs unsplit,
+            // including `+pd2` sibling pruning at `wt == 3`.
             let guard_replay_depth = config.w6.has_stateful_replay_depth(code);
             let min_wdeg = config.w6.effective_wdeg_min_depth(
                 code,
@@ -12058,6 +12105,11 @@ pub(crate) fn expand_frontier_tasks<P: SearchProtocol>(
             let f = state.frames[0];
             if guard_replay_depth && (f.wt as usize) >= min_wdeg {
                 if let Some(prev_stats) = stats_before {
+                    if let Some(budget) = ctx.node_budget {
+                        budget.remaining.fetch_add(
+                            state.stats.nodes - prev_stats.nodes, Ordering::Relaxed,
+                        );
+                    }
                     state.stats = prev_stats;
                 }
                 next.push(task);
@@ -12417,6 +12469,7 @@ pub fn trace_witness_problem<P: SearchProtocol>(
     let use_coset = config.use_coset_pruning && code.g > 0;
     let start = Instant::now();
     let global_stop = AtomicBool::new(false);
+    let node_budget = NodeBudget::for_cap(config.node_cap);
     let ctx = DfsContext {
         code,
         config,
@@ -12424,6 +12477,7 @@ pub fn trace_witness_problem<P: SearchProtocol>(
         isa_level,
         start,
         global_stop: &global_stop,
+        node_budget: node_budget.as_ref(),
         idle_workers: None,
         parked_workers: None,
         injector: None,
@@ -12887,7 +12941,7 @@ mod w29_upper_and_hints_tests {
         assert!(!upd2_flags.w29_upper_pd2_at(&code, 6, 22)); // W=28, wt=6 off (5*6 > 29)
         assert!(!upd2_flags.w29_upper_pd2_at(&code, 7, 21)); // W=28, wt=7 off
 
-        // Verify Astra Max `#108` + `#970` (`+mlp` & `+pd2p`): both 100% node-local / stateless cold
+        // Check that `+mlp` and `+pd2p` both use only node-local, stateless cold
         // (NOT in `has_stateful_replay_depth`, disjoint from `+ulp+usb`, active at `W >= 28`).
         let mlp_flags = W6Flags::from_protocol_token("w28-base+s2p+mlp").expect("mlp");
         let pd2p_flags = W6Flags::from_protocol_token("w28-base+s2p+pd2p").expect("pd2p");
@@ -12911,7 +12965,7 @@ mod w29_upper_and_hints_tests {
         assert!(pd2p_flags.w29_pd2p_s23_at(&code_w6, 2, 26)); // w=6, all depths wt=2, W=28 -> ON
         assert!(!pd2p_flags.w29_pd2p_s23_at(&code_w6, 2, 25)); // W=27 -> OFF
 
-        // Verify Astra Max `#110` (`+s11b4`) & `#1029` (`+s11b6`) `S11bRows` two-phase budget & `mid_pd2_even_args`.
+        // Check the `+s11b4` and `+s11b6` two-phase budget and `mid_pd2_even_args`.
         let mut r_wide = S11bRows::new(true, 2, 4, 16);
         assert_eq!(r_wide.enter_row(4), (true, true));
         r_wide.charge_attempt(4, true);
@@ -14005,9 +14059,9 @@ mod w30i_d2_bb10_bb11_pp5_tests {
         use crate::state::SearchStatus;
         use crate::W6Flags;
 
-        // Astra Max Wave-4 rollback counterexample (`q^b^c=1, q^d=0`, `d` blocked).
+        // Rollback regression (`q^b^c=1, q^d=0`, with `d` blocked).
         let prob = SectorProblem {
-            label: "astra_rollback".to_string(),
+            label: "blocked_site_rollback".to_string(),
             sector: Sector::X,
             n: 5,
             checks: vec![
@@ -14078,11 +14132,11 @@ mod w30i_d2_bb10_bb11_pp5_tests {
             assert_eq!(res.witness.as_ref().map(|w| w.weight), Some(2));
         }
 
-        // Astra `#107` strengthened rollback test: child trial ACTUALLY runs D2 and overwrites
+        // The child trial runs D2 and overwrites
         // `state.ids[0..2]`, plus touches a tight stabilizer (slack 1 -> 0) and capped 4096 DAG log!
         // Verify exact parent `ids`, event counters, capped DAG log, and subsequent S76 on `Keep`!
         let prob2 = SectorProblem {
-            label: "astra_sb_open_isolation".to_string(),
+            label: "open_sibling_rollback".to_string(),
             sector: Sector::X,
             n: 9,
             checks: vec![
@@ -14159,9 +14213,9 @@ mod w30i_d2_bb10_bb11_pp5_tests {
         use crate::state::SearchStatus;
         use crate::W6Flags;
 
-        // Astra Max Wave-4 `111` sibling-ownership counterexample (`a^b^c=1, a^b=0, b^c=0`).
+        // Sibling ownership when `a^b^c=1, a^b=0, b^c=0` has the unique solution `111`.
         let prob = SectorProblem {
-            label: "astra_111".to_string(),
+            label: "unique_sibling_owner".to_string(),
             sector: Sector::X,
             n: 4,
             checks: vec![

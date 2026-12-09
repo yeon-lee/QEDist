@@ -18,7 +18,7 @@
 //! - Never prunes on table overflow or credit exhaustion (`Continue` only).
 //! - Never stops scanning hash / `Col1Map` buckets on trivial stabilizer hits (bumps `state.hom_dep_events`).
 //! - Bit-exact restoration of `state.syndrome`, `state.syn_nonempty`, and `state.sw` on ALL exits.
-//! - 100% pure portable Rust, scalar, deterministic (`nodes(T) == nodes(1)`, 5-ISA `gisa` exact).
+//! - Uses deterministic scalar arithmetic in portable Rust.
 
 use std::cell::RefCell;
 

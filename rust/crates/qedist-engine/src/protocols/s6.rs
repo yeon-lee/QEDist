@@ -1,7 +1,5 @@
 //! Protocol `S6a`: Generalized Local & Suffix Parity Certificates.
 //!
-//! Strictly implements `docs/proposals/search_protocols.md §9.2` and `verify/soundness_audit.md`
-//! (`Cond S6a-1`, `Cond S6a-2`, `Cond S6a-3`, `Cond S6b-1`):
 //! - Computes backward-pivot RREF remainder `r^(0) in 1 + row(H)` (prioritizing `[0, anchor_site)`
 //!   first in LP anchor mode per `Cond S6b-1`), plus up to `L = 8` diverse sparse remainders.
 //! - Every remainder `r^(l)` is independently verified (`1 ^ r^(l) in row(H)`).

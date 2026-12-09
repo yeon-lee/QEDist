@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Wave-10.2b Pillar A — `NEON19` `Q = 60` Coker Engine (`w35_bounds_coker60.rs`).
+//! `Q=60` cokernel pruning.
 //!
 //! Certified, pure-`H_X`, zero-LP, zero-allocation hot-path cokernel lifting & refutation engine
 //! targeting all 6 LP + PP codes (`pk_b3_1270`, `630-26-35`, `640-16-40`, `994-142-40`,
@@ -9,8 +9,8 @@
 //! - Exact `O(|E_eff|)` linked-chain `EXACT-D` + `PEEL-1/2` + uniform `s_min = 3` lift (no `|U|<=256` cap!).
 //! - Gap-gated 64-bit-hash `S3` (`s_min >= 4`) using epoch-tagged linked chains (NEVER `0u64` sentinel, `#210` #1!).
 //! - Pure-`H_X` `HighNull-FiberDual` (NEVER refutes on `s_u == 0`; checks `b_u == 0` before decrement, `#210` #2!).
-//! - Tight-gap (`gap60 <= 90`) 100%-isolated prune-only `NEON19-MB` (`Rev` + `cdeg >= 4` `DegCap(30)`
-//!   passing TRUE deficits `60 - mb_c60[v]`, `Cond C19-MB-1`).
+//! - For small gaps (`gap60 <= 90`), run a separate prune-only price refinement (`Rev` plus
+//!   `DegCap(30)` when `cdeg >= 4`) with deficits `60 - mb_c60[v]`.
 
 use crate::csr::CsrCode;
 use crate::prep_cache::w35_bounds_spd60 as spd60;
@@ -121,7 +121,7 @@ pub fn hash_bitvec(words: &[u64], m: usize, row_hash: &[u64]) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// Canonical Descending-Pivot Incremental RCEF (`CokerBasis`, `Cond NEON-C19-3`)
+// Descending-pivot incremental column echelon form (`CokerBasis`).
 // ---------------------------------------------------------------------------
 
 pub struct CokerBasis {
@@ -279,7 +279,7 @@ impl CokerBasis {
 }
 
 // ---------------------------------------------------------------------------
-// Pure-`H_X` `HighNull-FiberDual` (`Theorem NEON19-3`, `#210` Guard #2)
+// Pure-`H_X` high-nullity fiber bound.
 // ---------------------------------------------------------------------------
 
 #[inline]
@@ -287,7 +287,7 @@ fn bit_get(words: &[u64], idx: usize) -> bool {
     ((words.get(idx >> 6).copied().unwrap_or(0) >> (idx & 63)) & 1) != 0
 }
 
-/// Pure-`H_X` fiber refutation oracle (`Theorem NEON19-3`):
+/// Pure-`H_X` fiber refutation test:
 /// Tests whether `H_X x == s_u`, `supp(x) subseteq p_eff_live`, `|x| <= b_u` is infeasible.
 ///
 /// `#210` Guard #2 invariants:
@@ -479,11 +479,11 @@ pub struct Coker60Scratch {
     pub basis: CokerBasis,
     p_cols_words: Vec<u64>,
     p_eff_words: Vec<u64>,
-    /// Wave-12 `A2`: sites certified `x_v = 0` (`def > gap60` or `NEON-W12-SMIN-LOCK`), never re-admitted.
+    /// Wave-12 `A2`: sites certified `x_v = 0` (`def > gap60` or minimum-slack locking), never re-admitted.
     dead_words: Vec<u64>,
     /// Wave-12 `A2`: L1-resident F2-linear dual-projection row hashes (`<= 32 KiB`).
     h_row: Vec<u64>,
-    /// Wave-12 `A2`: certified `NEON-W12-SMIN-LOCK` global sites (cleared at entry BEFORE early returns!).
+    /// Global sites certified by the minimum-slack test. Clear before any early return.
     pub smin_locked_glob: Vec<u32>,
     tmp_vec: [u64; COKER60_MAX_M_WORDS],
     s_red: [u64; COKER60_MAX_M_WORDS],
@@ -502,7 +502,7 @@ pub struct Coker60Scratch {
     fiber_syn: Vec<u64>,
     fiber_used: Vec<u64>,
     fiber_odds: Vec<(usize, usize)>,
-    // Isolated `NEON19-MB` scratch (NEVER touches caller's primary `c60`!)
+    // Scratch for the price refinement, separate from the caller’s `c60`.
     mb_c60: Vec<i16>,
     mb_caps: Vec<i16>,
     mb_spd_sc: spd60::Spd60Scratch,
@@ -761,7 +761,7 @@ pub fn run_coker60_core(
             break;
         }
 
-        // `Cond C19-NEON-VER-1`: Empty `E_eff` => immediate certified prune!
+        // An empty `E_eff` certifies a prune.
         let e_len = sc.e_eff.len();
         if e_len == 0 {
             return Coker60Outcome::PrunedByCoker { s3_used: false };
@@ -965,7 +965,7 @@ pub fn run_coker60_core(
             s2_checked = false;
         }
 
-        // 6. `Theorem NEON19-1` (`EXACT-D` Prune Check).
+        // 6. Exact-defect pruning.
         let d3_safe = if eff_b < 3 || e_len < 3 {
             INF_DEF
         } else {
@@ -1068,7 +1068,7 @@ pub fn run_coker60_core(
             }
         }
 
-        // 7b. `Theorem NEON-W12-SMIN-LOCK` (strictly `E_eff` only — NEVER locks `P_cols` or `P_eff`!):
+        // 7b. Minimum-slack locking applies only to `E_eff`. Never lock `P_cols` or `P_eff` here.
         //     Under the current unmutated `(c60, total_60, gap60)` when `e1_count == 0`, every valid
         //     completion uses `>= 2` sites from `E_eff` (or `>= 3` when `s2_checked && e2_count == 0`).
         if e1_count == 0 {
@@ -1105,7 +1105,7 @@ pub fn run_coker60_core(
             }
         }
 
-        // 8. `Theorem NEON19-2` (`PEEL-1` / `PEEL-2` / Uniform `s_min = 3` Dual Lift).
+        // 8. One- and two-step peeling and the uniform `s_min = 3` dual lift.
         let mut gain: i32 = 0;
         if e1_count > 0 {
             if e1_count == e_len {
@@ -1199,9 +1199,9 @@ pub fn run_coker60_core(
     }
 }
 
-/// Full Pillar-A Stage-1 probe: runs `run_coker60_core` on primary `(c60, total_60)`, followed on
-/// tight surviving gaps (`gap60 <= params.mb_max_gap60 && eff_b >= 4`) by 100%-isolated prune-only
-/// `NEON19-MB` (`Rev` + `cdeg >= 4` `DegCap(30)` passing TRUE deficits `60 - mb_c60[v]`, `Cond C19-MB-1`).
+/// Run `run_coker60_core` on the primary prices `(c60, total_60)`. If the bound survives
+/// and `gap60 <= params.mb_max_gap60 && eff_b >= 4`, try a separate prune-only refinement
+/// with `Rev`, `DegCap(30)` for `cdeg >= 4`, and deficits `60 - mb_c60[v]`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_coker60_with_mb(
     code: &CsrCode,
@@ -1361,7 +1361,7 @@ pub fn run_coker60_with_mb(
 }
 
 // ---------------------------------------------------------------------------
-// Comprehensive Wave-10.2b Pillar A Test Suite (`turnkey_w10_lp_pp_neon19.md` §4 #1)
+// Cokernel pruning tests.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1463,7 +1463,7 @@ mod tests {
     fn test_w10_coker60_exhaustive_2n_peel_s3_fiber() {
         // 1,600 exhaustive `2^n` checks covering `EXACT-D`, `PEEL-1`, `PEEL-2`, `s_min >= 3`,
         // gap-gated 64-bit-hash `S3` (INCLUDING adversarial 4-bit hash collisions + `h == 0`!),
-        // empty `E_eff`, `Z_abs`, `HighNull-FiberDual` (`s_u == 0` NEVER refutes!), and `NEON19-MB`!
+        // empty `E_eff`, `Z_abs`, `HighNull-FiberDual` (`s_u == 0` NEVER refutes!), and the separate price refinement!
         let mut rng = 0xBEEF_CAFE_6060_2026u64;
         let mut sc = Coker60Scratch::default();
         let mut spd_sc = spd60::Spd60Scratch::default();
@@ -1990,7 +1990,7 @@ mod tests {
     #[test]
     fn test_w12_coker60_def_filter_s3_cap_smin_lock_2n() {
         // 1. 1,000 exhaustive `2^n` tests covering `def > gap60` dead_words filter, `s3_pairs` cap,
-        //    and `NEON-W12-SMIN-LOCK` (verifying EVERY site in `smin_locked_glob` is 0 in ALL valid
+        //    and minimum-slack locking (verifying EVERY site in `smin_locked_glob` is 0 in ALL valid
         //    completions `|z| <= eff_b`, and NO `P_cols` / `P_eff` site is ever locked!).
         let mut rng: u64 = 0x12C0_CE60_5317_2026;
         let mut sc = Coker60Scratch::default();
@@ -2141,7 +2141,7 @@ mod tests {
         }
         assert_eq!(total_cases, 1000);
 
-        // 2. Direct `NEON-W12-SMIN-LOCK` + `max_s3_pairs` cap + opt-in MB preservation (`#270` #1):
+        // 2. Direct minimum-slack locking + `max_s3_pairs` cap + opt-in MB preservation (`#270` #1):
         //    4 disjoint singleton checks `{0},{1},{2},{3}`, syndrome `{0,1}` (`s_min >= 2`, `e1_count=0`).
         //    `c60 = [40, 40, 20, 0]` (`def = [20, 20, 40, 60]`), `total_60 = 100`, `eff_b = 3` (`gap60 = 80`):
         //    `d1 = 20, d2 = 20`. For site 3 (`def = 60`): `def + d1 = 80 <= 80` (not locked).
@@ -2170,7 +2170,7 @@ mod tests {
         assert!(matches!(out_sm, Coker60Outcome::Survived { .. }));
         assert!(
             sc.smin_locked_glob.contains(&3u32),
-            "NEON-W12-SMIN-LOCK MUST lock site 3 (def+d1=80 > gap60=75) and preserve it across MB!"
+            "minimum-slack locking MUST lock site 3 (def+d1=80 > gap60=75) and preserve it across MB!"
         );
         assert!(!sc.smin_locked_glob.contains(&0u32) && !sc.smin_locked_glob.contains(&1u32));
 

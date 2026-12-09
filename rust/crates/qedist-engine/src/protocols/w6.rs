@@ -2322,8 +2322,8 @@ impl SearchProtocol for W6Protocol {
         } else {
             legacy_runs_ok
         };
-        // Astra Max `#116` (`+s18inh`): stateless pre-`S18` inherited-dual refutation (`0` mutation
-        // of `d4_scratch` on `Continue`, `0` `s18_cut_runs` charge on `Prune`, `100%` `nodes(T) == nodes(1)`!).
+        // `+s18inh` — stateless pre-`S18` inherited-dual refutation (`0` mutation
+        // of `d4_scratch` on `Continue`, no `s18_cut_runs` charge on `Prune`).
         if w6.w29_s18_inherit
             && state.w29_inh.is_some()
             && *wt >= state.wdeg_min_depth as usize
@@ -2472,8 +2472,7 @@ impl SearchProtocol for W6Protocol {
                 } else {
                     24i64
                 };
-                // Wave 25 `#01` (`w25_alg_synthesis_carbon.md §1.1`, `#161`):
-                // reserve wide `max_s18_gap > 16` strictly for first attempt `s18_cut_runs == 1`,
+                // Reserve `max_s18_gap > 16` for the first attempt (`s18_cut_runs == 1`),
                 // cap `max_row >= 9 || m < 180` at `16`, and `*budget < 10` on `w=7..8` at `20`.
                 let mut g_eff = if w6.w25_pace_v2 {
                     if state.s18_cut_runs > 1 {
@@ -2961,7 +2960,7 @@ impl SearchProtocol for W6Protocol {
                 return PruneDecision::Continue;
             }
         }
-        // Wave 27 `W27-S` (`out_w27s`) + Astra Max `#104`: generalized `w <= 10, n/m <= 5632` `WideIndex`,
+        // Use the wide index for `w <= 10, n/m <= 5632`,
         // `O(m_words + popcount)` `WordBitIter` syndrome bitscan, `Prefix` live mask, and 5-tier SIMD lift.
         #[inline]
         fn lift4_probe<const N: usize>(
@@ -3303,7 +3302,7 @@ impl SearchProtocol for W6Protocol {
         }
         // Wave 29 Route 1 (`w29_r1_pp1`, `#646/#655/#656`) & Addendum 18g Priority (a) (`+ulp`):
         // Exact 2-hop Sparse Markowitz LU + BFRT Dual Simplex `LP_PP1` + `Q20` exact `i64` `Top-b`
-        // prune & `RCblk` (`100% nodes(T)==nodes(1)`!).
+        // prune and reduced-cost blocking.
         let lp_br_only = w6.w29_lp_branch_only_active(code);
         if w6.w29_pp1_active_for(code)
             || w6.w29_upper_lp
@@ -4255,8 +4254,7 @@ fn run_confined_kernel_collapse(
         rref_rhs[p] = rhs;
     }
 
-    // Wave 20 `W20-A1` (`Cond W20-A1c`, `Cond W20-Astra-CPM1..9`):
-    // When `19 <= nu <= 34`, invoke `#[cold]` `Astra-CPM` fiber shortening reusing our exact RREF!
+    // For `19 <= nu <= 34`, the block-parity fiber test reuses the existing RREF.
     if nu > MAX_NU_GRAY {
         let sites_usize: Vec<usize> = free_sites.iter().map(|&q| q as usize).collect();
         let mut x0_sites = vec![0u64; f_words];
@@ -4280,7 +4278,7 @@ fn run_confined_kernel_collapse(
                 basis_sites[j][pw] |= pbit;
             }
         }
-        if let Some(dec) = s18_tightker::run_astra_cpm_fiber_check_confined(
+        if let Some(dec) = s18_tightker::run_cpm_fiber_check_confined(
             code,
             state,
             &sites_usize,

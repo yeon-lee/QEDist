@@ -1,9 +1,7 @@
 //! Protocol `A3`: Bottom-of-Tree Exact Weight-1/2/3 Syndrome Completion & Local MITM.
 //!
-//! Strictly implements `docs/proposals/algebra_protocols.md §5`, `verify/soundness_audit.md`
-//! (`Cond A3-1..3`), and Wave 3E `#61` §3.4:
-//! - 1-cycle O(1) incremental `state.syn_hash` / `code.col_syn_hash`.
-//! - `A3-1` (`budget == 1`) & `A3-2a` (`budget == 2`) in `pre_bound` (~15 ns).
+//! - Updates the syndrome hash incrementally using `state.syn_hash` and `code.col_syn_hash`.
+//! - `A3-1` (budget 1) and `A3-2a` (budget 2) run before the dual bound.
 //! - `A3-3b` (`budget == 3`) in `post_bound`: reuses `state.best_check` / `state.minavail`,
 //!   tightened to effective alive `d1 <= 4` (`#61` §3.4), `vc_packed`, and zero heap allocs!
 
@@ -1336,7 +1334,6 @@ impl<const MAX_B: usize, const RUN_PRE: bool> A3Protocol<MAX_B, RUN_PRE> {
         PruneDecision::Prune(PruneReason::Custom)
     }
 
-    /// Wave 28 `W28-3` (`w28_r3a_col2`, `out_w28_3 §1-§3`, `#563` #4) + Astra Max `#101`
     /// 5-tier `state.isa_level` dispatch & opt-in `+a3pm` (`pack_mitm`) Tight-Pack MITM closer:
     /// First-site duplicate-free `BiCheck-Col2-MITM` closer for `budget = 4..=9` (`pre_dual` & `post_bound`).
     /// Uses `OnceLock<Option<Col2Map>>` for `n <= 2048` and exact anchored `Col1Map` fallback for `n > 2048`,
@@ -2831,7 +2828,7 @@ macro_rules! a3_w28_tier {
                     return W28Out::Empty;
                 }
 
-                // Astra Max `#101` opt-in `+a3pm` Tight-Pack MITM closer (`0.000%` drift when off).
+                // Optional `+a3pm` tight-packing meet-in-the-middle completion.
                 if ctx.pack_enabled {
                     match try_tight_pack(
                         ctx, state, dom, picked, k, left, cur_hash, c_star, d_min,

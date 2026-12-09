@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qedist"
-version = "0.1"
+version = "1.0.0"
 description = "QEDist: exact distance certification for stabilizer codes and detector fault models"
 readme = {text = """QEDist certifies code distance from CSS or general Pauli stabilizer checks and fault distance from detector/observable models.
 This Python distribution includes the MIT-licensed Python interface and its C++17 search engines.

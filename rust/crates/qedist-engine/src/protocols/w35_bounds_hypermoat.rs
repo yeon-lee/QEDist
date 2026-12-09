@@ -23,7 +23,7 @@ pub const MAX_MOAT_BND: usize = 48;
 pub const MAX_HINT_SITES: usize = 16;
 
 /// Strictly strict-inequality site reduced-cost lock (`Q - load[v] > Q * B - D`).
-/// Equality remains feasible (`#60` audit rule).
+/// Equality remains feasible.
 #[inline]
 pub fn rc_locked(q_scale: i32, load_v: i16, total_d: i32, eff_b: usize) -> bool {
     let q = i64::from(q_scale);
@@ -549,7 +549,7 @@ pub fn run_pure_f2_hypermoat_csr(
 // Theorem 1.2: Strictly Separate Coset-Dependent `Stab-Dual-Relief`
 // ============================================================================
 
-/// Mandatory mode guard for `Stab-Dual-Relief` (`#60` audit rule).
+/// Mandatory mode guard for `Stab-Dual-Relief`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReliefGuard {
     pub allow_coset: bool,
@@ -709,11 +709,11 @@ mod tests {
 
     #[test]
     fn relief_checks_multiplicity_and_preserves_exact_weight() {
-        // #60 Audit Counterexample #1: One unit of headroom cannot buy two units at shared site.
+        // One unit of headroom cannot buy two units at shared site.
         assert_eq!(relief_step(4, &[3, 0], &[2, -1]), 0);
         assert_eq!(relief_step(4, &[2, 0], &[2, -1]), 1);
 
-        // #60 Audit Counterexample #2: H_X = H_Z = {0,1}, L = {2}, p = {0,2}, F = {1}.
+        // H_X = H_Z = {0,1}, L = {2}, p = {0,2}, F = {1}.
         // Under s12_exact_wt == true, relief MUST be declined (unique wt-3 logical {0,1,2}!).
         let exact_guard = ReliefGuard {
             allow_coset: true,
@@ -753,7 +753,7 @@ mod tests {
         assert_eq!(cert.total_d, 8);
         assert_eq!(cert.signed_load[1], 4);
 
-        // #60 Audit Counterexample #3: Equality at reduced-cost gap stays feasible.
+        // Equality at reduced-cost gap stays feasible.
         assert!(!rc_locked(4, 0, 4, 2));
         assert!(rc_locked(4, 0, 5, 2));
     }

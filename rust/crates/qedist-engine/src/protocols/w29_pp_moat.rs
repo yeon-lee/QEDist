@@ -3,7 +3,7 @@
 //! + exact `Lock-0` dead-site deduction + 9-counter exact `FibD4`.
 //!
 //! 100% pure scalar integer Rust: zero `#[target_feature]`, zero forbidden ISA,
-//! zero heap allocations per DFS node, 100% node-stateless (`nodes(T) == nodes(1)`).
+//! no per-node heap allocations and no mutable state shared between search nodes.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;

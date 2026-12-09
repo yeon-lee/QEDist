@@ -1,14 +1,11 @@
 //! Protocol `S7a`: Post-Dual Viable-Degree MRV Check Selection & Option Filtering.
 //!
-//! Unconditionally APPROVED in `verify/soundness_audit.md` (Theorem 10.1):
-//! arbitrary check selection and option ordering never affect exactness or soundness.
+//! Arbitrary check selection and option ordering preserve exactness.
 //!
-//! Wave 3E (`#61` §3.3 + `#62` §1):
 //! - Zero-overhead fast return whenever `!state.u_alive_valid` (no redundant `n1/n2` scans!).
 //! - Bit-parallel `viable_deg(row) = popcnt(row & state.u_alive)` via `dense_row` / `row_chunk_range`.
 //! - Computes `default_vdeg` of `default_best` FIRST and ONLY overrides `default_best` when
-//!   `vdeg < best_vdeg` (**strictly smaller** — preserving `repair_check`'s tie-breaker and
-//!   eliminating the `tile_259` 2.8x node blowup!).
+//!   `vdeg < best_vdeg`, preserving the tie-breaking order in `repair_check`.
 
 use crate::csr::CsrCode;
 use crate::protocols::SearchProtocol;

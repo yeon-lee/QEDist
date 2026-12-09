@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn w6_seal0_f2basis_padding_bits_never_panic_and_rref_canonical() {
-        // Astra Wave-6 `#201/#206` counterexample: length-1 BitVec with padding bit 1 set via `words_mut()`.
+        // Padding bits must not change row rank or survive in the stored basis.
         let mut dirty_zero = BitVec::zeros(1);
         dirty_zero.words_mut()[0] = 0b10; // padding bit 1 set, logical bit 0 clear!
         let mut b1 = F2Basis::new(1);

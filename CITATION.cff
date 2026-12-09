@@ -4,7 +4,7 @@ title: "QEDist"
 type: software
 repository-code: "https://github.com/yeon-lee/QEDist"
 license-url: "https://github.com/yeon-lee/QEDist#license"
-version: "0.1"
+version: "1.0.0"
 authors:
   - family-names: Lee
     given-names: Jong Yeon

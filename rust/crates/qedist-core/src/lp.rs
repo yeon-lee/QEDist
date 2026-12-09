@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::algebra::{same_span, BitVec, F2Basis};
-use crate::code::{CSSCode, Sector};
+use crate::code::{CSSCode, Sector, WitnessMap};
 use crate::symmetry::{validate_generators_raw, SymmetryOrbits};
 
 /// Physical block dimensions of a lifted-product code: `n = (ra*rc + sa*sc) * block_size`.
@@ -27,15 +27,18 @@ impl LpLayout {
         let field = c
             .get("field")
             .and_then(|v| v.as_u64())
-            .ok_or("missing integer field in cyclic_lp construction")? as usize;
+            .ok_or("missing integer field in cyclic_lp construction")?;
         let period = c
             .get("period")
             .and_then(|v| v.as_u64())
-            .ok_or("missing integer period in cyclic_lp construction")? as usize;
+            .and_then(|p| usize::try_from(p).ok())
+            .ok_or("invalid integer period in cyclic_lp construction")?;
         if (field != 2 && field != 4) || period != code_period {
             return Err("LP field or period disagrees with physical layout".into());
         }
-        let block_size = period * if field == 2 { 1 } else { 2 };
+        let block_size = period
+            .checked_mul(if field == 2 { 1 } else { 2 })
+            .ok_or("LP period exceeds the supported coordinate range")?;
         Ok(Self {
             ra,
             sa,
@@ -43,6 +46,12 @@ impl LpLayout {
             sc,
             block_size,
         })
+    }
+
+    pub(crate) fn physical_length(&self) -> Option<usize> {
+        let blocks = self.sa.checked_mul(self.sc)?
+            .checked_add(self.ra.checked_mul(self.rc)?)?;
+        blocks.checked_mul(self.block_size)
     }
 
     #[inline]
@@ -115,7 +124,7 @@ fn parse_poly_matrix(val: &Value, field: usize, period: usize) -> Result<Vec<Vec
                     if coeff < 0 || (coeff as usize) >= field {
                         return Err("polynomial coefficient outside field".into());
                     }
-                    let e = exp.rem_euclid(period as i64) as usize;
+                    let e = i128::from(exp).rem_euclid(period as i128) as usize;
                     let v = poly.get(&e).copied().unwrap_or(0) ^ (coeff as usize);
                     if v == 0 {
                         poly.remove(&e);
@@ -139,19 +148,19 @@ pub fn expand_cyclic_lp_value(val: &Value) -> Result<CSSCode, String> {
     let c_val = val.get("C").unwrap_or(a_val);
     let period = val
         .get("period")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(1) as usize;
-    let field = val
-        .get("field")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(2) as usize;
+        .map_or(Some(1), Value::as_u64)
+        .and_then(|p| usize::try_from(p).ok())
+        .filter(|&p| p > 0)
+        .ok_or("period must be a positive integer")?;
+    let field = match val.get("field").map_or(Some(2), Value::as_u64) {
+        Some(2) => 2,
+        Some(4) => 4,
+        _ => return Err("field must be the integer 2 or 4".into()),
+    };
     let check_basis = val
         .get("check_basis")
-        .and_then(|v| v.as_str())
-        .unwrap_or("raw");
-    if period == 0 || (field != 2 && field != 4) {
-        return Err("use a positive period and field 2 or 4".into());
-    }
+        .map_or(Some("raw"), Value::as_str)
+        .ok_or("check_basis must be a string")?;
     if check_basis != "raw" && check_basis != "balanced" && check_basis != "redundant" {
         return Err("check_basis must be raw, balanced, or redundant".into());
     }
@@ -159,13 +168,24 @@ pub fn expand_cyclic_lp_value(val: &Value) -> Result<CSSCode, String> {
         return Err("trace-basis balancing applies only to field 4".into());
     }
 
+    let witnesses = WitnessMap::from_document(val)?;
     let a = parse_poly_matrix(a_val, field, period)?;
     let c = parse_poly_matrix(c_val, field, period)?;
     let (ra, sa) = (a.len(), a[0].len());
     let (rc, sc) = (c.len(), c[0].len());
     let components = if field == 2 { 1 } else { 2 };
-    let blocks = sa * sc + ra * rc;
-    let n = components * period * blocks;
+    let lp_layout = LpLayout {
+        ra,
+        sa,
+        rc,
+        sc,
+        block_size: period
+            .checked_mul(components)
+            .ok_or("LP period exceeds the supported coordinate range")?,
+    };
+    let n = lp_layout
+        .physical_length()
+        .ok_or("LP period and dimensions exceed the supported coordinate range")?;
 
     let bar = |poly: &Poly| -> Poly {
         let mut out = BTreeMap::new();
@@ -285,33 +305,8 @@ pub fn expand_cyclic_lp_value(val: &Value) -> Result<CSSCode, String> {
         .map_err(|e| format!("invalid symmetry_generators: {e}"))?
         .unwrap_or_default();
 
-    let (wx, wz) = if let Some(w) = val.get("witnesses") {
-        let x: Vec<Vec<usize>> = w
-            .get("X")
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()
-            .map_err(|e| format!("invalid witnesses.X: {e}"))?
-            .unwrap_or_default();
-        let z: Vec<Vec<usize>> = w
-            .get("Z")
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()
-            .map_err(|e| format!("invalid witnesses.Z: {e}"))?
-            .unwrap_or_default();
-        (x, z)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-
     let hx_sp: Vec<Vec<usize>> = hx.iter().map(|v| v.support()).collect();
     let hz_sp: Vec<Vec<usize>> = hz.iter().map(|v| v.support()).collect();
-    let lp_layout = Some(LpLayout {
-        ra,
-        sa,
-        rc,
-        sc,
-        block_size: components * period,
-    });
     CSSCode::from_sparse(
         name,
         n,
@@ -320,9 +315,9 @@ pub fn expand_cyclic_lp_value(val: &Value) -> Result<CSSCode, String> {
         period,
         symmetry_generators,
         sector_exchange,
-        &wx,
-        &wz,
-        lp_layout,
+        &witnesses.x,
+        &witnesses.z,
+        Some(lp_layout),
     )
 }
 

@@ -1,9 +1,7 @@
-//! Wave 6 parallel multi-proposal tournament toggle flags (`W6-A .. W6-G` + `P_best_w6`).
+//! Flags shared by the W6 search profiles.
 //!
-//! All 7 tournament candidates share ONE single monomorphized `W6Protocol` (`ENABLE_W6 = true`),
-//! keeping binary size L1i-hot and guaranteeing identical code alignment across all contenders
-//! (`docs/proposals/hardware_architecture_w6.md §2.2`). `P0`, `W4`, and `W5c` have
-//! `ENABLE_W6 = false` and dead-code-eliminate every Wave 6 branch at compile time!
+//! The profiles share a single instantiation of `W6Protocol`. The `P0`, `W4`, and `W5c`
+//! profiles set `ENABLE_W6 = false`, allowing the compiler to remove the W6 branches.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct W6Flags {
@@ -11,7 +9,7 @@ pub struct W6Flags {
     pub s12a_waterfill: bool,
     /// `W6-B`: `S12b` `K`-hop (`K=5`) residual-slack BFS augmenting-chain parity-cut dual + `RC-0` + top-`b`.
     pub s12b_chains: bool,
-    /// `W6-C`: legacy `S13` slot (retired after 0/154 audit `#183`; kept false by default).
+    /// Legacy S13 XOR option. Disabled by default.
     pub s13_xor: bool,
     /// `W6-D`: `S14-LA` Top-4 deduplicated dual-lookahead check selection + shallow failed-literal probing (`max_row >= 8`).
     pub s14_probe: bool,
@@ -224,10 +222,9 @@ pub struct W6Flags {
     /// Wave 20 `W20-S81` (`S81-WF`, `Cond W20-S81-1..2`): `17` load-aware pivot sub-buckets (all `w <= 10`) +
     /// `MAX_CUTS = 12`, `max_rounds = 10`, Step-6 `delta = 1` fractional water-filling (`code.max_row >= 7`).
     pub w20_s81_wf: bool,
-    /// Wave 20 `W20-A1 + W20-S87` (`Cond W20-A1a..f`, `Cond W20-S87-1..9`, `Cond W20-Astra-CPM1..9`):
-    /// post-A8 zero-metadata quotient parity tables (`num_orbits <= 64`, `row_basis`-verified, `covers_all_n`),
-    /// `4 ns` `O(M)` saturating DP + `S87-Lock`/`S87-TopB` (node & `S76` probes), + `#[cold]` `Astra-CPM`
-    /// fiber shortening in `S20` (`17 <= nu <= 34`) & `Confined-Kernel` (`19 <= nu <= 34`).
+    /// Verify post-A8 orbit parity tables against the row basis (up to 64 orbits).
+    /// Use saturating dynamic programming and fiber shortening in `S20` (`17 <= nu <= 34`)
+    /// and the confined kernel (`19 <= nu <= 34`).
     pub w20_s87_parity: bool,
     /// Wave 20 `W20-A2` (`Cond W20-A2a..d`): Two-Tier `S6b` + `W18-R1` pair-closure orbit ordering at odd/even `W`.
     pub w20_a2_s6b: bool,
@@ -240,7 +237,7 @@ pub struct W6Flags {
     /// Wave 20 `W20-C1c + W20-C1f` (`#924`): `decompose.rs` `max_stripe_ker <= 12` on `whole_roots == 2 && max_row >= 8`
     /// + `p0.rs` `deg_max_mask` `pre_bound` (`3*b` vs `4*b` on `996/994/972`).
     pub w20_c1_opt: bool,
-    /// Wave 20 `Astra-B15` / `Thm W20-A4.1` (`#924`): `a11.rs` `w <= 6` 3-plaquette weight-`10..12` sums.
+    /// Enable sums of three plaquettes of combined weight 10–12 for `w <= 6`.
     pub w20_a11_tri: bool,
     /// Wave 21 `W21-CPU-0a/b/c/d` + `W21-CPU-2` + `W21-CPU-3` (`NUMA96`) + `W21-A4a` (`nullity == 0`):
     /// fixes `max_row >= 7` `S81a` gate on `w <= 6`, `96c–128c` NUMA scaling, and Type-I zero-parity `S87`.
@@ -250,7 +247,7 @@ pub struct W6Flags {
     pub w21_inc_b2: bool,
     /// Wave 21 `W21-S81-R8`: `max_rounds = 8` and `rem_rounds.min(5)` stall-abort cap on `w >= 7`.
     pub w21_s81_r8: bool,
-    /// Wave 22 `W22-L1-Hybrid` (`Cond W22-SOL-1..11`, `Cond W22-ASTRA-6..7`): extends L1d-hot
+    /// Extend the cache-resident
     /// `hr_fixed` hybrid + 2-phase `G2-First` `even_attempt_fixed` to `DW >= 24` and `DW in {12, 16}`
     /// (`slot <= 10`, `m * dw * 8 > 22 KiB`).
     pub w22_l1_hybrid: bool,
@@ -261,7 +258,7 @@ pub struct W6Flags {
     /// hard-last `B == 2`/single-anchor-orbit BFS + pure-`H_X` GF(2) RREF symmetric orbit Schur
     /// cascade (`W22-C2a/b` + `OrbOrder` + `WindowClean` + `RootC0`) strictly inside `a8.rs`.
     pub w22_a8_sym: bool,
-    /// Wave 22B `W22B-CPU-1..3` (`#39` `[pre-audit-pass]`, `100.0000%` bit-exact):
+    /// Enable these packed CPU operations:
     /// `S18` Step-0b `pack_valid` skip (`W22B-CPU-1`), Step-2c `any_ge1` fast-skip + `site_lv[1025]`
     /// `hr_fixed` OR-tree (`W22B-CPU-2`), and Step-5 `tw_buf` copy + Step-6 `alive: u16` (`W22B-CPU-3`).
     pub w22b_cpu: bool,
@@ -281,17 +278,17 @@ pub struct W6Flags {
     pub w24a_c2_bridge: u8,
     pub w24a_s18_gap: u8,
     pub w24a_probe_d2: bool,
-    /// Wave 24B (`#123/#124/#131/#133/#134`, `wave24b_w25_routes.md`, `100%` pre-audited):
+    /// Controls for wide-gap elimination and candidate ordering:
     /// - `w24b_s18_pace`: progressive wide-gap `S18` pace bailout (`g_0 > 16`, `Cond W24B-G1-1`, skip `S18-512`/`w17_coker` & `>16` export).
     /// - `w24b_s76_cliff`: cliff-bounded `S76` potential `w24b_psi(g2, cliff)` (`0` = legacy `POW_150`; `8` or `10`) + `G_export=16` shortlist guard (`Cond W24B-B1-1/2`).
     pub w24b_s18_pace: bool,
     pub w24b_s76_cliff: u8,
-    /// Wave 25 `W25-CPU-Fast` (`#151/#155`, `w25_cpu_synthesis_neon.md §4`, `100.0000%` bit-exact):
+    /// Enable the following CPU optimizations:
     /// selective `DW=16` `hr_fixed8/10` queries in `even_bound_d2`, `S18` 64B `seen` bitmap +
     /// 3-popcnt Step-5, `s12_d4` full `hr_fixed8/10`, `probe_dual_prune` slot replay, `S18-512` /
     /// `zero_ca_512` cleanup, and `32–64c` `max_peels = 8` burst stealing (`false` = legacy exact).
     pub w25_cpu: bool,
-    /// Wave 25 Algorithmic Routes (`#156`, `w25_alg_synthesis_carbon.md`, `w25-a`/`w25-b`/`w25-c`):
+    /// Search and pruning settings in the `w25-a`, `w25-b`, and `w25-c` profiles:
     /// - `w25_pace_v2`: run-1 wide `S18` veto, scale-aware `c1_gap` clamp, round-2 low-gain bailout (`#01`).
     /// - `w25_s76_v2`: `128 B` 2-band `W25_PSI_TABLE`, auto-detected 4-cycle `D_q` + `Reverse(min_site)`, 2-fold `Fast2` BB (`#02`).
     /// - `w25_lift4`: standalone 4-check `F_2^4` integer lift (`w25_lift4.rs`, `#04`).
@@ -302,12 +299,12 @@ pub struct W6Flags {
     pub w25_lift4: bool,
     pub w25_strict_coset: bool,
     pub w25_parent_d2_proj: bool,
-    /// Wave 25B Track A (`#180/#184`, `w25_general_cpu_synthesis_neon.md`):
+    /// Select the CPU options for adaptive frontier expansion and reusable search storage:
     /// `G11-1/2` `A1b x Wdeg` zero-split deadlock fix + adaptive frontier expansion + `wdeg_dirty`
     /// scope isolation, `G06-1` 6-slot BB + sparse `S12-D4` 1-hop commit, `G10-1/2` `S23`/`S70`/`S76`
     /// reusable scratch & O(1) probe hint, `G09` `EaDsu`/`A8`/`p0`/`S1a` spine (`false` = legacy exact).
     pub w25b_cpu: bool,
-    /// Wave 25B Round-2 Algorithmic Routes (`#187`, `w25b_alg_synthesis_carbon.md`, `w25b-g1/g2/g3`):
+    /// Additional bounds and branching options for the `w25b-g1/g2/g3` profiles:
     /// - `w25b_a8_b2`: `G01a/b` `PureHx` `B = 1..3` + `OrbitA8Table` dead-`O_1` & forced-ones + `|Stab|>=2`.
     /// - `w25b_tri_sat`: `G03a` `A11-Tri` `2*ov == w` `HalfBank` saturation blocking (`w in 6..=12`, even).
     /// - `w25b_leaf_mitm`: `G04a` decoupled zero-alloc `solve_b4_b5_mitm` (`0`=legacy, `1`=B4 `d1<=6`, `2`=B4+B5).
@@ -320,14 +317,14 @@ pub struct W6Flags {
     pub w25b_mono_psi: u8,
     pub w25b_family_cuts: bool,
     pub w25b_s18_ceil: bool,
-    /// `W25-CPU-Deep-Final` (`#191/#206`, `w25_cpu_deep_final_blueprint.md`, `100.0000%` bit-exact):
+    /// Options for fixed-width SIMD and sparse row queries:
     /// - `w25d_m4_zmm16`: Module `M4` Xeon AVX-512F 2-ZMM zero-gather `zmm16_hit_mask8` (`DW=16`).
     /// - `w25d_m5_exact9`: Module `M5b` exact-length `w=9..10` probes (`&hr_fixed10[..hr_len]`).
     /// - `w25d_m6_d4j`: Module `M6` `S12-D4` bounded `u64 seen` 48-record inner word journal + sparse Step-5.
     pub w25d_m4_zmm16: bool,
     pub w25d_m5_exact9: bool,
     pub w25d_m6_d4j: bool,
-    /// Wave 26 Stage-1 Routes (`wave26_routes_carbon_astra.md` v2 + `out_w27h_wave26_verbatim_audit_ultra.md`):
+    /// Quotient, parity, and elimination options for the `w26` profiles:
     /// - `w26_r1_quotient`: `offer26 + short_pairs26` + regular BFS + post-Schur `b_norm` `QuotientCuts` (`PW=1/2/4` & `512`).
     /// - `w26_r2_s512_s40c`: `512`-col in-loop `S40c` + `O(1)` saturated-count `Top-b` skip + `try_s18_ceil_same_alive_512`.
     /// - `w26_r3a_s87_5bin`: `s87_eval_w26` `k+1` 5-bin pair-sum pruner & `b_v >= c_v` lock (`bins[k]` uncovered + `nonempty=false`).
@@ -338,7 +335,7 @@ pub struct W6Flags {
     pub w26_r3b_free_par: bool,
     /// Addendum 18c (`W26-SymCanon`): startup basis-hidden symmetry canonicalization + clock-free `A2a`/`A2b`.
     pub w26_sym_canon: bool,
-    /// Wave 27 Stage-1 Routes (`wave27_turnkey_impl_spec.md` v12, `#325/#330/#335/#345`):
+    /// Bounds, branching, and information-set search options for the `w27` profiles:
     /// - `w27_p1_tjoin`: Copy-on-clobber `R2_PUB_BOX` + Step-3 `(b2, cur_free)` exact `r2_exact` +
     ///   zero-heap Schur-Projected Residual `T-Join` (`DialGraph16` parent + `S76` child `probe_transfer`)
     ///   + `O(1)` Rank-2 `F_2^2` hyperplane DP.
@@ -355,7 +352,7 @@ pub struct W6Flags {
     pub w27_p3d_midceil: bool,
     pub w27_p3e_bz: bool,
     pub w27_lift4: bool,
-    /// Wave 28 First-Principles Excluded-Tree Routes (`wave28_routes_carbon_astra_max.md`, `#558/#561/#562/#564`):
+    /// Symmetry, bounds, and branching options for the `w28` profiles:
     /// - `w28_sym_fast`: `W28-SymFast` zero-drift `PreparedStripeIso` rank pre-filter + lazy canonical memo.
     /// - `w28_unclamp_m180`: drops `code.m > 180` / `code.m < 180` clamp on `w24a_s18_gap` (`#551/#620`).
     /// - `w28_unclamp_w9`: drops `code.max_row >= 9` `w25_pace_v2` `g=16` clamp (`#621`, opt-in `+w9g24`).
@@ -374,16 +371,15 @@ pub struct W6Flags {
     pub w28_r2b_replay: bool,
     pub w28_r3a_col2: bool,
     pub w28_r3b_coset: bool,
-    /// Wave 29 Route 1 (`#627/#655`, Astra Max `#87`): Exact 2-hop Sparse Markowitz LU + BFRT
-    /// Bounded Dual Simplex `LP_PP1` + `Q20` integer `Top-b`/`RCblk` + `S76` `maxY` & warm child probe.
+    /// Two-hop sparse Markowitz factorization and bounded dual simplex for `LP_PP1`.
+    /// Use integer `Top-b` and reduced-cost bounds, and warm-start child probes in `S76`.
     pub w29_r1_pp1: bool,
     pub w29_r1_rc_block: bool,
-    /// Wave 29 Stage-2 opt-in fast `A3` `W28-3` schedule (`#692`, Astra Max `#90`, default `false`):
-    /// skips pre-D2 `W28` at `budget >= 6` and trims post-D2 `q_cap` to `256/512/768/1024`.
+    /// When enabled, skip pre-D2 `W28` at `budget >= 6` and cap the post-D2
+    /// `q_cap` schedule at 256/512/768/1024.
     pub w29_fast_a3: bool,
-    /// Wave 29 Stage-2 opt-in pacing (`#705/#706/#708`, Astra Max `#91`, default `false`):
-    /// restores `m < 180 -> g_eff = 16` in `S18` and paces `+pd2` to `n > 512` `(14, 16, 14, 16)`
-    /// (falling back to baseline gap-4 on `n <= 512`).
+    /// Restore the gap-16 `S18` cap for `m < 180`. Use `+pd2` pacing (14, 16, 14, 16)
+    /// for `n > 512` and the baseline gap of four otherwise.
     pub w29_stage2_pace: bool,
     /// Wave 29 Stage-2 opt-in `LP_PP1` locality & child-pivot knobs (`#706/#708`, default `false`):
     /// - `w29_r1_hop1` (`+hop1`): 1 even-check hop (`for hop in 0..1`) instead of 2 (`~5×` smaller `k_B`).
@@ -414,18 +410,18 @@ pub struct W6Flags {
     /// Addendum 18g Priority (b) (`#845/#850`, `+usb`, default `false`, implies `+ulp`): upper-tree
     /// Continuous-Q20 LP Strong Branching (`wt <= 8`, `K_SB = 12/8`, `child_piv = 48/20`, `2R` unclamped `PROBE_1R` `S18`).
     pub w29_upper_sb: bool,
-    /// Astra Max `#99` (`#845`, `+s76ff`, default `false`): `0.00 us/N` `S76OrderHints` fail-first
-    /// option ordering + `Tight-B_2-First` on `w >= 7` (preserving `W19-R1`/`A8`/`A1b`/`w28_r2a`).
+    /// Use `S76OrderHints` for fail-first option ordering and prioritize tight
+    /// `B_2` on `w >= 7` (`+s76ff`).
     pub w29_s76_failfirst: bool,
-    /// Astra Max `#99` Batch 2 (`#845` §2.1, `+s18inh`, default `false`): `S33/S71a`-immune
-    /// `ParentD4Slot` inheritance into `S24` sibling tail (`Top-b` closure + option-only `RC-0`
-    /// + bounded `<= 4` `R2` singleton activation, `nw <= 32`, `0` new `<const NW>`).
+    /// Inherit the parent D4 certificate in the `S24` sibling tail (`+s18inh`).
+    /// Use Top-b closure, option-only reduced-cost blocking, and at most four
+    /// `R2` singleton activations when `nw <= 32`.
     pub w29_s18_inherit: bool,
-    /// Astra Max `#101` (`+a3pm`, default `false`): Addendum 18g Route 4 Tight-Pack MITM closer
-    /// (`pack_len > left => Prune`, `pack_len == left` Split-Pack `col_syn_hash` MITM at `budget = 4..9`).
+    /// Prune when the pack exceeds the remaining capacity. At equality and
+    /// `budget = 4..9`, use meet-in-the-middle on the split pack (`+a3pm`).
     pub w29_a3_pack_mitm: bool,
-    /// Astra Max `#102` (`+r4hp`, default `false`): Exact `208 B` `F_2^4` Hyperplane × Cardinality ×
-    /// Load-4 Deficit DP + arbitrary-rank `PackedBasis` `0 = 1` audit in parent `S18` & child `W19-R2`.
+    /// Combine the rank-four hyperplane, cardinality, and load-deficit bounds with
+    /// a `PackedBasis` inconsistency test in parent and child probes (`+r4hp`).
     pub w29_rank4_hyperplane: bool,
     /// Addendum 18g `#948` Lever #1 (`+a5hd`, default `false`): allow `b2_ker_cap = 16` in `decompose.rs`
     /// strictly when `whole_roots == 2 && (avg_deg_v2 - avg_deg_v1) >= 0.5` (unlocks `deg=5` anchor on `420-28-32`).
@@ -436,12 +432,11 @@ pub struct W6Flags {
     /// Addendum 18g `#948` Lever #3 (`+s24p`, default `false`): paced `S24` + `S24-RC0` sibling harvesting
     /// gated on `budget >= 10` and `(blocked_siblings == 3 || live_rem == 2)` on `w >= 7`.
     pub w29_s24_paced: bool,
-    /// Astra Max `#107 v2` (`+p84`, default `false`): unclamped `POW_150_84` (`0..=84`) in `S76` & `S23`
-    /// (`100.000%` bit-exact on `W <= 25` Guardrail-20).
+    /// Use the full `POW_150_84` table (indices 0 through 84) in `S76` and `S23` (`+p84`).
     pub w29_pow150_84: bool,
     /// Addendum 18g `#958` (`+upd2`, default `false`): upper-tree full `D2 + even_bound_d2(gap=84)`
     /// probe in `S76`/`S70` for `wt in 2..=(W+1)/4` (`W >= 26` on `w=7..8`, `>= 28` on `w<=6`, `>= 24` on `w>=9`),
-    /// bypassing `2*sw <= b`, `S76` `!d4 && !d2` skip, and `48` `POW_150` clamp (`0%` tax on `W <= 23` Guardrail-20).
+    /// bypassing the `2*sw <= b` gate, the `S76` skip when both bounds are inactive, and the `POW_150` cap of 48.
     pub w29_upper_pd2: bool,
     /// Addendum 18g `#108` (`+mlp`, default `false`): tight-band mid-tree `#106c` `LP_PP1`
     /// (`wt >= wdeg_min_depth`, `budget >= 11`, `wt + budget >= 28`, `!d4_valid`, `d2_gap in 1..=8`,
@@ -452,7 +447,7 @@ pub struct W6Flags {
     pub w29_probe_d2_paced: bool,
     /// Addendum 18g `#109` (`+c2b6`, default `false`): strict 1-hop-only `c2_bridge = 6` bridge tail
     /// in `even_bound_d2` for `w = 7..=10, b >= 14, W >= 26` (`w24a_cfg.3` bit 5; `0` extra `s11b_2hop`
-    /// probes, `0%` on `W <= 25` Guardrail-20, 100% node-stateless).
+    /// probes).
     pub w29_c2_bridge6: bool,
     /// Addendum 18g `#109` (`+ck512`, default `false`): post-`S18-512` & `gap4 in 1..=11` vectorized
     /// `w17_coker` cascade (`levels = &[1, 2, 3, 4]`, `MAX_COLS_512`) on `w = 7..=10, n > 512, W >= 26`
@@ -460,16 +455,15 @@ pub struct W6Flags {
     pub w29_coker_512: bool,
     /// Addendum 18g `#110` (`+s11b4`, default `false`): exact monotone two-phase `S11b` 2-hop
     /// continuation (`gap in 3..=4`, `wide_rows_left = 16`, `w24a_cfg.3` bit 4) at `b >= 14, W >= 26`
-    /// (`baseline_prunes => s11b4_prunes`; `0%` on `W <= 25` Guardrail-20, 100% node-stateless).
+    /// while preserving every baseline prune.
     pub w29_s11b_gap4: bool,
     /// Addendum 18g `#1029` (`+s11b6`, default `false`): widened monotone two-phase `S11b` 2-hop
     /// continuation (`gap in 3..=6`, `wide_rows_left = 24`, fail-fast stall guard `wide_no_prog >= 8`
-    /// at `cur_gap >= 5`, `w24a_cfg.3` bit 6) at `b >= 14, W >= 24` (`0%` on `W <= 23` Guardrail-20,
-    /// 100% node-stateless).
+    /// at `cur_gap >= 5`, `w24a_cfg.3` bit 6) at `b >= 14, W >= 24`.
     pub w29_s11b_gap6: bool,
     /// Addendum 18g `#110` (`+mpd2`, default `false`): peak-cliff `wt = 7..10` `S76` `probe_d2_mode = 4`
-    /// (`1` pass, `16` att, `c1_gap = 14`, `c2_bridge = 6` at `g in 9..=14`) on `w = 7..=10, b >= 14, W >= 26, d4_gap <= 24`
-    /// (`0%` on `W <= 25` Guardrail-20, 100% node-stateless).
+    /// (one pass, 16 attempts, `c1_gap = 14`, `c2_bridge = 6` at `g in 9..=14`)
+    /// for `w = 7..=10, b >= 14, W >= 26, d4_gap <= 24`.
     pub w29_mid_pd2: bool,
     /// Addendum 18g `#1001/#1004` (`+s512c`, default `false`): decoupled `S18-512` `S40c` with
     /// `max_r_512 = 3` (instead of `4`) and `0` rerun cap bump.
@@ -687,11 +681,11 @@ pub struct W6Flags {
     /// Wave 29 PP-Track #6 (`+pppd2`, default `false`): PP-only (`is_girth6_pp_code`) paced `S76`
     /// `D2` gap tuple `(22, 16, 22, 16, u8::MAX)`.
     pub w29_pp6_pd2: bool,
-    /// Addendum 18o Fable 5.2 (`+g6rc`): forced-partner additive RC lock (pre/post-`S18`, default `false`).
+    /// Apply forced-partner additive reduced-cost locking before and after `S18` (`+g6rc`, default off).
     pub w30_g6rc: bool,
-    /// Addendum 18o Fable 5.2 (`+g6sc`, implies `+g6rc`): certified `rc_plus` child bound in `S76` (ordering only, default `false`).
+    /// Use the certified `rc_plus` child bound for ordering in `S76` (`+g6sc`, implies `+g6rc`, default off).
     pub w30_g6sc: bool,
-    /// Addendum 18o Fable 5.2 (`+s18peel`): sparse `P0/P1/P2` 2-core peeling before dense `S18` elimination (default `false`).
+    /// Peel the sparse `P0/P1/P2` 2-core before dense `S18` elimination (`+s18peel`, default off).
     /// Wave 30 `W30-S18-PEEL` (`+s18peel`): in-loop `S18` peel + `overflow_gap_cap = 16`.
     pub w30_s18_peel: bool,
     /// Wave 4 `CODE-W4-3` (`+w4n2ortho`): unclamped orthogonal `B_2`-avoiding `S18` fixpoint (`cap=10`,
@@ -765,7 +759,9 @@ pub struct W6Flags {
     /// Wave 33 Pillar 4B (`--w33-cclique` / `+w33cclique` / `+w33cgclique`, default `false`): `W33-B4b` signed conflict-clique, odd-cycle & ceiling site-rounded cuts w/ zero-trust dual verifier.
     pub w33_cclique: bool,
     // === W34-BOUNDS ===
-    /// Wave 34 `W34-B1` (`--w34-primal-isd` / `+w34primal`, default `false`): clock-free deterministic pre-shard primal witness hunter (`bfs_piv` + 128-site window RREF + `QDistRnd` + 1-opt/2-opt/Tabu-2 `H_Z` descent).
+    /// Optional pre-shard search for a logical witness (`--w34-primal-isd` / `+w34primal`).
+    /// It tries windows of up to 256 sites and locally improves candidates within fixed
+    /// work budgets and the configured search deadline. An unsuccessful hunt proves no exclusion.
     pub w34_primal_isd: bool,
     /// Wave 34 `W34-B2a` (`--w34-anc-d4` / `+w34ancd4`, default `false`): read-only `K=4` multi-ancestor `D4` `Top-B` + `RC-0` pre-`D2` pruner (zero `d4_scratch` poisoning).
     pub w34_anc_d4: bool,
@@ -779,8 +775,8 @@ pub struct W6Flags {
     pub w34_fastrc2: bool,
     /// Wave 34 `W34-B4b` (`--w34-lowk-cut` / `+w34lowk`, default `false`): priced disjoint dual-coset packing for low-`k` codes (`1 <= dual_k <= 18`).
     pub w34_lowk: bool,
-    /// `w30j` `w30-auto` (`#1313` Priority 1): flags were resolved by the zero-metadata structural
-    /// family router (`W30AutoFacts` on `H_X` + `cutoff` only; never `-t`/`--shard`).
+    /// The `w30-auto` profile was resolved using the check structure and cutoff.
+    /// The choice is independent of thread count and sharding.
     pub w30_auto: bool,
     /// `w30-auto` resolved class (`0` = Fallback/unresolved, `1` = `w <= 6`, `2` = full-4-cycle
     /// `w >= 9` LP-A, `3` = wide girth-6/partial-4-cycle). Part of `Debug` => part of checkpoint `BindKey`.
@@ -793,7 +789,7 @@ pub struct W6Flags {
     /// dirty-word-tracked sparse `S18` emission & masked fill/xor (default `false`, works on `v3` & `v4`).
     pub w31_sparse_rw: bool,
     /// Wave 31 `W31-K3` (`--w31-soa-align` / `+w31soaalign`): 64B-aligned SoA bitboards + idle-aware
-    /// adaptive `split_mask` work-stealing cadence preserving exact `nodes(T)==nodes(1)` (default `false`).
+    /// adaptive `split_mask` work-stealing cadence (default off).
     pub w31_soa_align: bool,
     /// Wave 31b `W31b-K1` (`--w31-s18-512v4` / `+w31s512v4`): `S18-512` single-ZMM `v4` `K=4` reducer,
     /// `pp_word8!`, `VPOPCNTDQ` `Top-b`, and ZMM `zero_ca_512` (default `false`).
@@ -864,9 +860,10 @@ pub struct W6Flags {
     pub w35_spd60: bool,
     /// Wave 10.2 `C19-BF-DSIMPLEX` BoxDual (`--w35-box-dual` / `+w35boxdual`, default `false`).
     pub w35_box_dual: bool,
-    /// Wave 10.2b `NEON19` Q=60 Coker (`--w35-coker60` / `+w35coker60`, default `false`).
+    /// Enable the Q=60 cokernel bound (`--w35-coker60` / `+w35coker60`, default off).
     pub w35_coker60: bool,
-    /// Wave 10.2b `NEON-C19-RC-WRREF` + `Q=1024` Bridge + `RC-BRANCH` (`--w35-rc-cascade` / `+w35rccascade`, default `false`).
+    /// Enable the reduced-cost cascade, Q=1024 bridge, and branching hint
+    /// (`--w35-rc-cascade` / `+w35rccascade`, default off).
     pub w35_rc_cascade: bool,
     /// Wave 12B (`W35BD512`, `--w35-bd512` / `+w35bd512`, default `false`): offline-mined 512-lane `<1 us` SIMD BoxDual/CG/StabCap bank.
     pub w35_bd512: bool,
@@ -877,8 +874,8 @@ pub struct W6Flags {
     pub w35_lazy_rcef: bool,
     /// Wave 35 Kernel (`--w35-strong-branch` / `+w35sb`, default `false`): top-ply probe-guided strong branching (plies 1..5).
     pub w35_strong_branch: bool,
-    /// Wave 10.2b Pillar C (`--w35-sib-fwd` / `+w35sibfwd`, default `false`): worker-only `NEON-C19-SIBLING-FWD`
-    /// unconditional cover reduction + cross-sibling `dead_glob` bans + dependency-first ordering.
+    /// Forward worker-local sibling information for cover reduction, cross-sibling
+    /// `dead_glob` bans, and dependency-first ordering (`--w35-sib-fwd` / `+w35sibfwd`, default off).
     pub w35_sib_fwd: bool,
     /// Wave 35 Kernel (`--w35-straggler-esc` / `+w35strag`, default `false`): protocol-level straggler escalation hint.
     pub w35_straggler_esc: bool,
@@ -887,7 +884,7 @@ pub struct W6Flags {
     /// Wave 35 Accel #3 (`--bandit-coker-rows` / `+w35bandit`, default `false`): deterministic 4096-node epoch coker bandit.
     pub w35_bandit_coker: bool,
 
-    // Parameterizable numeric thresholds (calibrated on `docs/proposals/bottleneck_profile.md`).
+    // Configurable thresholds for the search bounds.
     /// Minimum remaining `budget` to fire `S12a`/`S12b` (default `5`).
     pub s12_min_budget: usize,
     /// Maximum `2*b - total` gap from `S11b` to fire `S12a`/`S12b` (default `3`).
@@ -1246,14 +1243,11 @@ impl Default for W6Flags {
     }
 }
 
-/// `w30l` `w30-auto` clean measured-winner profiles (`#1359/#1394/#1395`):
-/// Common set (`u2_1` + `arm5` + `+s18dscat` + `+bb13cpu` + `+bbd4zmm` + `w30i` proven CPU winners `+d2zmm+bb11cpu+s18cpu5`);
-/// `+bb620a8` on `w <= 6`.
-/// Note: `+lpbrw6/+lpbrwide/+lpbrres` removed from `w30-auto` defaults per `#1394/#1395` (`0.945x–0.979x` once fixed sound);
-/// `+pp5` search flags (`+ppb2av/+pportho/+ppstall`) dropped per `#1359`; `+bb12`, `+lp6`, `+pp6`, `+lpbr*` stay opt-in overrides.
+/// Options shared by the resolved `w30-auto` profiles.
+/// `+bb12`, `+lp6`, `+pp6`, and the branch-only LP settings remain opt-in.
 pub const W30_AUTO_COMMON: &str =
     "s2p+upd2+pd2p+p84+bbc+bbc2+bbcpu+bba3d2+lpck+s18fast+bbvec+pw2k2+pp4cpu+lpd4zmm+s18dscat+bb13cpu+bbd4zmm+d2zmm+bb11cpu+s18cpu5";
-/// Guardrail (`cutoff in 1..=21`) / unresolved profile: `0.000%`-drift CPU kernels + `+s18dscat` (`#1345/#1354`).
+/// CPU options for cutoffs 1 through 21 and searches with an unresolved profile.
 pub const W30_AUTO_FALLBACK: &str =
     "lpck+s18fast+bbvec+pw2k2+pp4cpu+lpd4zmm+s18dscat+bb13cpu+bbd4zmm+d2zmm+bb11cpu+s18cpu5";
 pub const W30_CLASS_FALLBACK: u8 = 0;
@@ -1983,8 +1977,8 @@ impl W6Flags {
 }
 
 impl W6Flags {
-    /// Unified producer/consumer predicate (`#107` audit fix): true whenever `B_2`-avoiding
-    /// `D2` rebucketing (`s18_avoid_b2`) is enabled (`+ppb2av`/`+pportho`/`+w4n2ortho`/`+w4n2`).
+    /// Producers and consumers of `s18_avoid_b2` use this same test for
+    /// B₂-avoiding rebucketing (`+ppb2av`, `+pportho`, `+w4n2ortho`, or `+w4n2`).
     #[inline(always)]
     pub const fn pp5_b2av_active(&self) -> bool {
         self.w29_pp5_b2av || self.w4_n2_fixortho || self.w4_n2_fixdeep
@@ -2023,9 +2017,7 @@ impl W6Flags {
         if t.starts_with("w30-auto") || t.starts_with("w30_auto") {
             return Self::w30_auto_resolve(&t, None, 0);
         }
-        // Composable additive route modifiers (`#373`, `wave27_turnkey_impl_spec.md §0.1`):
-        // lets ONE frozen fat-LTO+PGO binary evaluate all 64 `(R1..R3, P2a..P2c)` combinations
-        // (e.g., `w27-base+r1+r3`, `w27-base+r1+r2+r3+p2a+p2b+p2c`) with ZERO rebuilds!
+        // A profile can enable additional options at runtime, e.g. `w27-base+r1+r3`.
         if t.contains('+') {
             let mut parts = t.split('+').map(str::trim);
             let head = parts.next()?;
@@ -2875,10 +2867,8 @@ impl W6Flags {
             f.w19_coker_n512 = true;
         };
         let set_w20_core = |f: &mut Self| {
-            // Wave 20 (`#925`): `w191-fast` + `W20-CPU-1/1d/1e/2/4b/5` + `W20-S81` (`S81-WF`) +
-            // `W20-A1/S87` (`4 ns` `O(M)` DP + `S87-Lock`/`TopB` + `#[cold]` `Astra-CPM`) +
-            // `W20-A2` (Two-Tier `S6b`+`W18-R1` odd-`W` fix) + `W20-A3` (`~12 ns` parity hyperplane) +
-            // `W20-C1c/C1f` + `a11.rs` `w <= 6` 3-plaquette sums (`100%` `nodes(T) == nodes(1)`!).
+            // Build on the W19.1 base with orbit parity cuts, fiber shortening,
+            // check ordering, and three-plaquette stabilizer sums.
             set_w191_base(f);
             f.w20_cpu_opt = true;
             f.w20_s81_wf = true;
@@ -2889,8 +2879,7 @@ impl W6Flags {
             f.w20_a11_tri = true;
         };
         let set_w21_clean = |f: &mut Self| {
-            // Wave 21 (`#986`): `w20-core` + `W21-CPU-0a/b/c/d` + `W21-CPU-2` + `W21-CPU-3` (`NUMA96`) +
-            // `W21-A4a` (`nullity == 0` Type-I) + `#968` `mod.rs` fixpoint (`100%` W6–W20 legacy parity!).
+            // Extend the W20 profile with the W21 CPU options and the Type-I nullity-zero case.
             set_w20_core(f);
             f.w21_clean_cpu = true;
         };
@@ -3221,7 +3210,7 @@ impl W6Flags {
             set_w25d_final(&mut f);
             return Some(f);
         }
-        // Wave 26 (`wave26_routes_carbon_astra.md` v2, `#321`): Stage-1 isolated toggles atop crowned `w25d-final`.
+        // The W26 profiles add individual bounds to the `w25d-final` base.
         if matches!(t.as_str(), "w26-r1" | "w26_r1") {
             set_w25d_final(&mut f);
             f.w26_r1_quotient = true;
@@ -3271,7 +3260,6 @@ impl W6Flags {
             set_w26_all(&mut f);
             return Some(f);
         }
-        // Wave 27 (`wave27_turnkey_impl_spec.md` v23, `#325/#335/#345/#373`):
         // Round-1 control `w27-base` (`w25d-final` + `w27_p1_wide` + `w27_p3d_midceil` + `w27_p3e_bz` + `w27_lift4`).
         if matches!(t.as_str(), "w27-base" | "w27_base") {
             set_w25d_final(&mut f);
@@ -3334,7 +3322,7 @@ impl W6Flags {
             f.w27_lift4 = true;
             return Some(f);
         }
-        // Wave 28 (`wave28_routes_carbon_astra_max.md`, `#562/#564`):
+        // Common base for the W28 profiles.
         let set_w28_base = |f: &mut Self| {
             set_w25d_final(f);
             f.w27_p1_wide = true;
@@ -3640,8 +3628,8 @@ impl W6Flags {
             t.as_str(),
             "w28-all" | "w28_all" | "p_best_w28" | "p-best-w28"
         ) {
-            // `#604/#617/#620`: clean zero-regression Wave 28 winner stack (`w28-base + r2b + r3`);
-            // `w28-r1` (`+r1`) and `w28-r2a` (`+r2a`) remain opt-in standalone/composable modifiers!
+            // Apply replay and coset bounds on top of `w28-base`. The `+r1` and
+            // `+r2a` options can be selected separately.
             set_w28_base(&mut f);
             f.w28_r2b_replay = true;
             f.w28_r3a_col2 = true;
@@ -4570,9 +4558,8 @@ impl W6Flags {
         self.w29_r1_pp1 && (!self.w29_r1_w7_only || code.max_row >= 7)
     }
 
-    /// True iff any stateful replay / inheritance / sibling-probe feature requires an unsplit
-    /// subtree floor (`wt >= wdeg_min_depth`) for `W25-INT-09` (`nodes(T) == nodes(1)`).
-    /// Stateless cold `+ulp`/`+usb` are explicitly excluded (`#905` §1).
+    /// Stateful replay, inheritance, and sibling probes require an unsplit subtree
+    /// below `wdeg_min_depth`. The stateless `+ulp` and `+usb` probes can run anywhere.
     #[inline(always)]
     pub fn has_stateful_replay_depth(&self, code: &crate::csr::CsrCode) -> bool {
         self.w28_r2b_replay
@@ -4586,10 +4573,8 @@ impl W6Flags {
             || self.w35_sib_fwd
     }
 
-    /// Shared `W25-INT-09` deterministic floor for `wdeg` / stateful replay (`#905` §1):
-    /// scales stateful replay floor to `(root_effective_w - 18).clamp(base, 14)` so
-    /// Option-B `W = 28..41` trees preserve `99%+` multi-core work-stealing utilization
-    /// while keeping `100.0000%` `nodes(T) == nodes(1)` and `100%` `w25d-final` parity.
+    /// Depth at which workers keep check-weight history and replay state local to a subtree.
+    /// The split depth scales with the effective cutoff.
     #[inline(always)]
     pub fn effective_wdeg_min_depth(
         &self,
@@ -4625,7 +4610,7 @@ impl W6Flags {
     }
 
     /// Addendum 18g Priority (a) (`+ulp`, `#845/#850/#905`): stateless cold upper-tree `LP_PP1`
-    /// (`wt in 1..=max_ulp_wt`, `budget >= 16`, `wt + budget >= 28/34`; `0.00%` on Guardrail-20 `W <= 25`).
+    /// (`wt in 1..=max_ulp_wt`, `budget >= 16`, `wt + budget >= 28/34`).
     #[inline(always)]
     pub fn w29_upper_lp_at(&self, code: &crate::csr::CsrCode, wt: usize, budget: usize) -> bool {
         let max_wt = Self::w29_upper_lp_max_wt(code);
@@ -4651,7 +4636,7 @@ impl W6Flags {
     }
 
     /// Addendum 18g `#118` + `#1083` (`+sb2`): stateless upper-tree 2-ply `D2(mode=1)` gate
-    /// (`0.00%` on Guardrail-20 `W <= 25`, general orbit-density depth cap, `100%` node-stateless).
+    /// with a depth cap based on orbit density.
     #[inline(always)]
     pub fn w29_upper_sb2_at(
         &self,
@@ -4891,11 +4876,9 @@ impl W6Flags {
         self.w29_probe_d2_paced && code.max_row <= 6 && budget >= 11 && wt + budget >= 28
     }
 
-    /// Addendum 18g `#110` (`+mpd2`): peak-cliff `S76` `probe_d2_mode = 4` gate
-    /// (`w = 7..=10, b >= 14, W >= 26, cur_d4_gap <= 24`; `0%` on `W <= 25` Guardrail-20).
     #[inline(always)]
-    /// Active iff zero-tax lean `wt <= 12` branch-only LP mode (`+lpbrw6` for `w <= 6`,
-    /// `+lpbrwide` for `w <= 10`) is enabled without full `lpprice`.
+    /// Enable the branch-only LP profile at its supported check weights when
+    /// full LP pricing, composition, and Schur reduction are disabled.
     #[inline(always)]
     pub fn w29_lp_branch_only_active(&self, code: &crate::csr::CsrCode) -> bool {
         ((self.w29_lp_branch_w6 && code.max_row <= 6)
@@ -4911,6 +4894,8 @@ impl W6Flags {
         self.w29_lp_price || self.w29_lp_branch_only_active(code)
     }
 
+    /// Enable the mid-tree D2 probe for check weights 7–10, a remaining budget
+    /// of at least 14, a cutoff of at least 26, and a D4 gap of at most 24.
     pub fn w29_mid_pd2_at(
         &self,
         code: &crate::csr::CsrCode,
@@ -5542,7 +5527,7 @@ mod tests {
                 .w29_bb_s18_vec
         );
 
-        // Cutoff guardrail boundary: `0` and `>= 22` classify; `1..=21` => Fallback (`#1319` #1).
+        // Cutoffs 1 through 21 select the fallback. Zero and cutoffs of 22 or more use the classifier.
         let facts_w6 = W30AutoFacts {
             n: 1512,
             m: 756,
@@ -5855,9 +5840,7 @@ mod tests {
         .unwrap();
         assert_eq!(fk33_auto.w33_kernel_flags(), 0b010);
 
-        // Wave 9 CleanStrip-Dual token on BOTH `w28-base+...` and `w30-auto+...`!
-        // Note: `any_w35_bounds()` deliberately excludes `w35_cleanstrip` so `--cleanstrip-sector off`
-        // and unsplit stripe tasks stay 100% Tier-0 zero-overhead (`#153` Fix #1).
+        // CleanStrip alone must leave the per-node W35 bounds inactive on both base profiles.
         assert!(!base.w35_cleanstrip);
         let fcs_base = W6Flags::from_protocol_token("w28-base+w35cleanstrip").unwrap();
         assert!(fcs_base.w35_cleanstrip && !fcs_base.any_w35_bounds());

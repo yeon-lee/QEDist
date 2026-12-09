@@ -1,6 +1,6 @@
-//! Lock-free multicore work-stealing scheduler (`crossbeam-deque`) with
-//! zero-overhead single-thread fast path, top-of-stack DFS splitting, Condvar idle parking,
-//! and exact branch-conservation coverage accounting (`nodes(T) == nodes(1)` on exclusion!).
+//! Multicore work-stealing scheduler with a direct single-thread path.
+//! Workers split the remaining DFS branches and park when idle. Each branch belongs
+//! to one task. Frontier construction and worker-local pruning can affect node counts.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crossbeam_deque::{Injector, Steal};
 
 use crate::csr::CsrCode;
-use crate::protocols::p0::{run_task_dispatched, DfsContext};
+use crate::protocols::p0::{run_task_dispatched, DfsContext, NodeBudget};
 use crate::protocols::SearchProtocol;
 use crate::simd::{resolve_isa_level, IsaLevel};
 use crate::state::{
@@ -55,8 +55,8 @@ fn w35_bounds_needed(config: &SolverConfig) -> bool {
         || config.auto_orbit_parity_wire.is_some()
 }
 
-/// Safely load an optional `PrepCache` respecting `--ram-budget-mb` clamped `<= 500 MiB`
-/// (`#77` item 1; owned verified snapshot, zero `unsafe` mmap).
+/// Read an owned preparation-cache snapshot up to the smaller of the RAM budget and
+/// 500 MiB. Larger archives may be mapped read-only if they fit the configured budget.
 fn load_optional_prep_cache(
     code: &CsrCode,
     config: &SolverConfig,
@@ -221,6 +221,8 @@ pub fn solve_problem<P: SearchProtocol>(
             isa_level,
             completed_frontier_tasks: 0,
             total_frontier_tasks: 0,
+            checkpoint_remaining_tasks: None,
+            stop_reason: None,
             progress_pct: 100.0,
             shard_index: config.shard_index,
             shard_total: config.shard_total,
@@ -303,9 +305,8 @@ pub fn solve_problem<P: SearchProtocol>(
     if config.cleanstrip_sector.is_resolved() {
         bctx.init_cleanstrip(code_arc.as_ref(), css_side);
     }
-    // Wave-12C (`NEON-W12-ORBIT-PARITY`, `#298`) & Wave-36 `[CODE-W3A-1]`: initialize certified
-    // `OrbitParityBank` AFTER `init_cleanstrip` whenever `+w35orbitparity` is enabled or
-    // `code_prep.bin` carries `W35ORB01` (reusing pre-certified campaign wire bundle if present).
+    // Initialize the orbit-parity bank after the sector split when requested by the flag
+    // or the prepared `W35ORB01` section. Reuse the verified campaign bank if available.
     if let Some(ref wire) = config.auto_orbit_parity_wire {
         bctx.set_orbit_parity_wire_promoted(
             wire.0,
@@ -459,6 +460,16 @@ pub fn solve_problem<P: SearchProtocol>(
     Ok(res)
 }
 
+fn incomplete_reason(node_budget: Option<&NodeBudget>, interrupted: bool) -> &'static str {
+    if interrupted {
+        "interrupted"
+    } else if node_budget.is_some_and(NodeBudget::refused) {
+        "node_cap"
+    } else {
+        "timeout"
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn solve_single_thread<'a, P: SearchProtocol>(
     code: &'a CsrCode,
@@ -471,6 +482,7 @@ fn solve_single_thread<'a, P: SearchProtocol>(
     w35_qmitm_sector: Option<&'a crate::prep_cache::w35_bounds_qmitm::QuotientSector<'a>>,
 ) -> Result<SearchResult, String> {
     let global_stop = AtomicBool::new(false);
+    let node_budget = NodeBudget::for_cap(config.node_cap);
     let mut state = SearchState::new(code, effective_w.min(code.n));
     if config.dump_s18_survivors.is_some() && config.dump_s18_max > 0 {
         state.s18_survivor_reservoir = Some(crate::tier_controller::S18SurvivorReservoir::new(
@@ -488,6 +500,7 @@ fn solve_single_thread<'a, P: SearchProtocol>(
         isa_level,
         start,
         global_stop: &global_stop,
+        node_budget: node_budget.as_ref(),
         idle_workers: None,
         parked_workers: None,
         injector: None,
@@ -606,6 +619,9 @@ fn solve_single_thread<'a, P: SearchProtocol>(
         isa_level,
         completed_frontier_tasks: completed,
         total_frontier_tasks: total_roots,
+        checkpoint_remaining_tasks: None,
+        stop_reason: (status == SearchStatus::Incomplete)
+            .then(|| incomplete_reason(node_budget.as_ref(), false)),
         progress_pct,
         shard_index: config.shard_index,
         shard_total: config.shard_total,
@@ -624,6 +640,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
     w35_bounds_ctx: Option<&'a crate::prep_cache::w35_bounds_bridge::W35BoundsContext>,
     w35_qmitm_sector: Option<&'a crate::prep_cache::w35_bounds_qmitm::QuotientSector<'a>>,
 ) -> Result<SearchResult, String> {
+    let budget = NodeBudget::for_cap(config.node_cap);
+    let node_budget = budget.as_ref();
     let injector: Injector<WorkTask> = Injector::new();
     let global_stop = CachePadded(AtomicBool::new(false));
     let any_incomplete = CachePadded(AtomicBool::new(false));
@@ -651,7 +669,7 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
     let mut outgoing_chain: Vec<(usize, usize)> = Vec::new();
 
     if is_resuming_frontier {
-        // Load ONCE from pre-verified in-memory `Arc` (eliminates TOCTOU double-open `#61` HIGH #3).
+        // Use the verified snapshot selected by the caller to avoid reopening the path.
         let loaded_arc: Arc<crate::frontier_split::FrontierCheckpointV2> =
             if let Some(ref pre) = config.resume_frontier_loaded {
                 Arc::clone(pre)
@@ -678,7 +696,7 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
         );
         frontier_tasks =
             crate::frontier_split::slice_child_shard(loaded_arc.remaining_tasks.clone(), si, st);
-        // Preserve full ancestor chain + current child slice if this child re-checkpoints (`#61` HIGH #2).
+        // Record the entire parent chain and current child slice if this child writes a new checkpoint.
         for &(psi, pst) in &loaded_arc.binding.shard_chain {
             outgoing_chain.push((psi as usize, pst as usize));
         }
@@ -686,8 +704,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
             outgoing_chain.push((si, st));
         }
     } else {
-        // Determine effective ordered shard chain: either multi-level `config.shard_chain`
-        // (for fresh tasks after a resumed checkpoint task, `#61` CRITICAL #1) or single `--shard`.
+        // Resumed campaigns may specify nested shard slices for subsequent sectors.
+        // A single `--shard` selection is the one-level case.
         let active_chain: Vec<(usize, usize)> = if !config.shard_chain.is_empty() {
             config.shard_chain.clone()
         } else if let (Some(si), Some(st)) = (config.shard_index, config.shard_total) {
@@ -756,8 +774,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                 && config.cutoff >= 16
                 && frontier_tasks.len() < base_target_min
                 && !(!P::ENABLE_W6 && P::HOOK_ON_SIBLING_ADVANCE));
-        // CRITICAL (`#61` CRITICAL #1): use `level0_shard_total` so children of a checkpointed
-        // parent expand the EXACT same level-0 frontier as un-checkpointed sibling parents!
+        // Use the parent shard count so resumed children and their parent’s unsplit
+        // siblings use the same initial frontier.
         effective_target_min = level0_shard_total
             .map(|st| {
                 if config.w6.w25b_cpu {
@@ -768,6 +786,7 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
             })
             .unwrap_or(base_target_min);
         if want_expand && !frontier_tasks.is_empty() {
+            let initial_roots = frontier_tasks.len() as u64;
             let mut seed_witness: Option<Witness> = None;
             let mut seed_incomplete = false;
             crate::protocols::p0::expand_frontier_tasks::<P>(
@@ -777,6 +796,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                 isa_level,
                 start,
                 &global_stop.0,
+                node_budget,
+                level0_shard_total.is_some(),
                 &mut frontier_tasks,
                 &mut seed_stats,
                 &mut seed_witness,
@@ -796,11 +817,13 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                     witness: Some(w),
                     stats: merged_stats.into_inner().unwrap(),
                     wall_s: start.elapsed().as_secs_f64(),
-                    tasks_spawned: frontier_tasks.len() as u64,
+                    tasks_spawned: initial_roots,
                     tasks_completed: 0,
                     isa_level,
                     completed_frontier_tasks: 0,
-                    total_frontier_tasks: frontier_tasks.len() as u64,
+                    total_frontier_tasks: initial_roots,
+                    checkpoint_remaining_tasks: None,
+                    stop_reason: None,
                     progress_pct: 0.0,
                     shard_index: config.shard_index,
                     shard_total: config.shard_total,
@@ -815,11 +838,16 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                     witness: None,
                     stats: merged_stats.into_inner().unwrap(),
                     wall_s: start.elapsed().as_secs_f64(),
-                    tasks_spawned: frontier_tasks.len() as u64,
+                    tasks_spawned: initial_roots,
                     tasks_completed: 0,
                     isa_level,
                     completed_frontier_tasks: 0,
-                    total_frontier_tasks: frontier_tasks.len() as u64,
+                    total_frontier_tasks: initial_roots,
+                    checkpoint_remaining_tasks: None,
+                    stop_reason: Some(incomplete_reason(
+                        node_budget,
+                        config.checkpoint.is_some() && crate::checkpoint::eviction::requested(),
+                    )),
                     progress_pct: 0.0,
                     shard_index: config.shard_index,
                     shard_total: config.shard_total,
@@ -827,8 +855,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
             }
         }
 
-        // Apply ordered shard chain sequentially (`#61` CRITICAL #1: exact disjoint partition
-        // across any combination of un-checkpointed parents and re-sharded children!).
+        // Apply the slices in order so unsplit parents and re-sharded children
+        // cover disjoint parts of the frontier.
         if !active_chain.is_empty() {
             frontier_tasks =
                 crate::frontier_split::slice_shard_chain(frontier_tasks, &active_chain);
@@ -1006,6 +1034,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
             isa_level,
             completed_frontier_tasks: comp_f,
             total_frontier_tasks,
+            checkpoint_remaining_tasks: None,
+            stop_reason: None,
             progress_pct: 100.0,
             shard_index: config.shard_index,
             shard_total: config.shard_total,
@@ -1140,6 +1170,7 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                     isa_level,
                     start,
                     global_stop,
+                    node_budget,
                     idle_workers: Some(idle_workers),
                     parked_workers: Some(parked_workers),
                     injector: Some(injector),
@@ -1326,6 +1357,7 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                         if state.incomplete {
                             if ckpt_active && task.frontier_id != u32::MAX {
                                 let part = std::mem::take(&mut state.stats);
+                                merged_stats.lock().unwrap().merge(&part);
                                 let _ = frontier_roots[task.frontier_id as usize].0.release(
                                     part,
                                     false,
@@ -1349,6 +1381,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                         }
                         if ckpt_active {
                             let part = std::mem::take(&mut state.stats);
+                            // Report work spent, including partial roots. Persist only exhausted roots.
+                            merged_stats.lock().unwrap().merge(&part);
                             let exhausted = !global_stop.load(Ordering::Acquire)
                                 && !crate::checkpoint::eviction::requested();
                             if task.frontier_id != u32::MAX {
@@ -1366,9 +1400,6 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                                                     Some("checkpoint channel disconnected".into());
                                                 any_incomplete.store(true, Ordering::Release);
                                                 global_stop.store(true, Ordering::Release);
-                                            } else {
-                                                let mut g = merged_stats.lock().unwrap();
-                                                g.merge(&root_total);
                                             }
                                         }
                                         (Err(e), _, _) => {
@@ -1385,7 +1416,7 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                             if exhausted {
                                 tasks_completed.fetch_add(1, Ordering::Release);
                             }
-                        } else {
+                        } else if !global_stop.load(Ordering::Acquire) {
                             tasks_completed.fetch_add(1, Ordering::Release);
                             if task.frontier_id != u32::MAX {
                                 let fid = task.frontier_id as usize;
@@ -1484,9 +1515,9 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
     let mut stats = merged_stats.into_inner().unwrap();
     let spawned = tasks_spawned.0.load(Ordering::Acquire);
     let completed = tasks_completed.0.load(Ordering::Acquire);
-    let incomplete = any_incomplete.0.load(Ordering::Acquire)
-        || ckpt_interrupted.0.load(Ordering::Acquire)
+    let interrupted = ckpt_interrupted.0.load(Ordering::Acquire)
         || (ckpt_active && crate::checkpoint::eviction::requested());
+    let incomplete = any_incomplete.0.load(Ordering::Acquire) || interrupted;
     let comp_frontier = completed_frontier_tasks.0.load(Ordering::Acquire);
 
     // === W35-ACCEL1 ===
@@ -1520,6 +1551,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                     isa_level,
                     start,
                     &exp_stop,
+                    node_budget,
+                    !outgoing_chain.is_empty(),
                     &mut drained,
                     &mut exp_stats,
                     &mut exp_witness,
@@ -1541,6 +1574,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                         isa_level,
                         completed_frontier_tasks: comp_frontier,
                         total_frontier_tasks,
+                        checkpoint_remaining_tasks: None,
+                        stop_reason: None,
                         progress_pct: 100.0,
                         shard_index: config.shard_index,
                         shard_total: config.shard_total,
@@ -1560,6 +1595,11 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                         isa_level,
                         completed_frontier_tasks: comp_frontier,
                         total_frontier_tasks,
+                        checkpoint_remaining_tasks: None,
+                        stop_reason: Some(incomplete_reason(
+                            node_budget,
+                            config.checkpoint.is_some() && crate::checkpoint::eviction::requested(),
+                        )),
                         progress_pct: if total_frontier_tasks == 0 {
                             0.0
                         } else {
@@ -1585,6 +1625,8 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
                 isa_level,
                 completed_frontier_tasks: total_frontier_tasks,
                 total_frontier_tasks,
+                checkpoint_remaining_tasks: None,
+                stop_reason: None,
                 progress_pct: 100.0,
                 shard_index: config.shard_index,
                 shard_total: config.shard_total,
@@ -1617,7 +1659,9 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
             tasks_completed: completed,
             isa_level,
             completed_frontier_tasks: comp_frontier,
-            total_frontier_tasks: rem_cnt,
+            total_frontier_tasks,
+            checkpoint_remaining_tasks: Some(rem_cnt),
+            stop_reason: None,
             progress_pct,
             shard_index: config.shard_index,
             shard_total: config.shard_total,
@@ -1654,6 +1698,9 @@ fn solve_multi_thread<'a, P: SearchProtocol>(
         isa_level,
         completed_frontier_tasks: comp_frontier,
         total_frontier_tasks,
+        checkpoint_remaining_tasks: None,
+        stop_reason: (status == SearchStatus::Incomplete)
+            .then(|| incomplete_reason(node_budget, interrupted)),
         progress_pct,
         shard_index: config.shard_index,
         shard_total: config.shard_total,
@@ -1678,6 +1725,49 @@ mod w6_seal0_parallel_tests {
     use qedist_core::algebra::BitVec;
     use qedist_core::code::Sector;
     use qedist_core::lp::SectorProblem;
+
+    #[test]
+    fn timed_checkpoint_counts_roots_and_serialized_subtrees_separately() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/catalogue/paper/QGPU-8-7.json");
+        let css = qedist_core::code::CSSCode::load_json_file(&path).unwrap();
+        let prob = SectorProblem::whole(&css, Sector::X, true);
+        let code = CsrCode::from_sector_problem(&prob).unwrap();
+        let snapshot = std::env::temp_dir()
+            .join(format!("qedist-timed-counts-{}.bin", std::process::id()));
+        let cfg = SolverConfig {
+            cutoff: 6,
+            threads: 1,
+            frontier_ckpt_secs: 1,
+            frontier_ckpt_out: Some(snapshot.clone()),
+            frontier_sector_key: "0:X".into(),
+            frontier_protocol_token: "P0".into(),
+            ..Default::default()
+        };
+        // Advance the clock to the checkpoint boundary without waiting on wall time.
+        let result = solve_multi_thread(
+            &code,
+            &cfg,
+            &P0Protocol,
+            6,
+            crate::detect_isa_level(),
+            1,
+            Instant::now() - Duration::from_secs(2),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.status, SearchStatus::Checkpointed);
+        let saved = crate::frontier_split::load_frontier_checkpoint_v2_verified(&snapshot).unwrap();
+        std::fs::remove_file(snapshot).unwrap();
+        assert_eq!(result.total_frontier_tasks, code.root_reps.len() as u64);
+        assert_eq!(result.checkpoint_remaining_tasks, Some(saved.remaining_tasks.len() as u64));
+        assert_ne!(result.checkpoint_remaining_tasks, Some(result.total_frontier_tasks));
+        assert_eq!(
+            result.progress_pct,
+            100.0 * result.completed_frontier_tasks as f64 / result.total_frontier_tasks as f64
+        );
+    }
 
     #[test]
     fn w6_seal0_solve_problem_rejects_mismatched_qdfrnt02_on_parity_zero_and_root_empty() {
@@ -1746,7 +1836,7 @@ mod w6_seal0_parallel_tests {
 
     #[test]
     fn w6_seal0_isolated_h_1111_production_engine_on_certified_catalog() {
-        // Astra Wave-5/6 isolated-H fixture: H_X = [1100, 0011], H_Z = empty, V0=[1010], H0=[0010].
+        // Isolated horizontal sector: H_X = [1100, 0011], H_Z is empty, V0 = [1010], H0 = [0010].
         // Closed components `1100` (wt 2, V=1) and `0011` (wt 2, V=1) are V-charged; their union
         // `1111` (wt 4, V=0, H=1) is the unique H witness!
         let prob = SectorProblem {

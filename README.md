@@ -2,34 +2,9 @@
 
 QEDist certifies the minimum weight of a logical operator from stabilizer checks, including general mixed-Pauli generators and binary CSS matrices. It also certifies fault distance in detector/observable models. A completed exhaustive search gives a lower bound, a checked logical witness gives an upper bound, and matching bounds give the exact distance.
 
-## How to cite
+Across 50 CSS codes, the original Python/C++ solver and a profile-guided build of QEDist-RS ruled out logical operators through the same cutoff for each code. Dividing Python/C++ whole-command time by Rust’s internal certification time gives a **geometric mean ratio of 161.6×** across the 50 codes. Each pair ran on the same 32-core node.
 
-If you use QEDist or its Rust solver, QEDist-RS, please cite the QEDist paper.
-
-Jong Yeon Lee, *QEDist: Practical Exact Distance Certification for Stabilizer Codes*, [arXiv:2611.21709](https://arxiv.org/abs/2611.21709) (2026).
-
-```bibtex
-@misc{lee2026qedist,
-  title={{QEDist}: Practical Exact Distance Certification for Stabilizer Codes},
-  author={Jong Yeon Lee},
-  year={2026},
-  eprint={2611.21709},
-  archivePrefix={arXiv},
-  primaryClass={quant-ph},
-  url={https://arxiv.org/abs/2611.21709},
-}
-```
-
-Report the version used for your computations. Run `qedist-cli --version` on the Rust executable or `qedist --version` for the Python package.
-
-## Development history
-
-The prototype underlying QEDist was developed in late July 2026. It was subsequently used in the following two papers.
-
-- *Design Principles for Ultra-High-Rate Quantum Codes* (September 2026). [arXiv:2609.30069](https://arxiv.org/abs/2609.30069)
-- *Designing Group-Valued Codes with Full Regular Low-Weight Bases* (October 2026). [arXiv:2610.06820](https://arxiv.org/abs/2610.06820)
-
-Tai Hsuan Yang developed QEDist-RS, the Rust CSS solver, using Neon and 6.2 Astra to optimize the search.
+For a 682-qubit lifted-product code, the original solver’s general CSS profile took **22 minutes** to exclude logical operators through weight 26. QEDist-RS recorded **7.7 seconds** for that exclusion and about 1/2,570 as many search nodes. [Per-code timings and benchmark conditions](rust/benchmarks/qedist_50code_paired.md#paired-comparison-on-50-codes) · [How to cite](#how-to-cite)
 
 ## Install and try it
 
@@ -56,11 +31,11 @@ If you already have the two check matrices as sparse `.mtx` files, pass them dir
   --protocol w30-auto --cutoff 11 --threads 4 --json
 ```
 
-With these settings, `"status": "excluded"` means the search ruled out every nontrivial logical operator through weight 11, proving `d ≥ 12`. A timeout leaves the requested exclusion incomplete. Use `--exact` in place of `--cutoff 11` to search for the exact distance. [Matrix file format](docs/usage.md#physical-check-matrices) · [Rust symmetry, sharding and resume options](docs/usage.md#rust-cli)
+With these settings, a completed exclusion reports `"coverage_scope": "full"` and `"distance_lower_bound": 12`. If you split the run into shards, every shard must complete its exclusion through 11 to establish that bound. Use `--exact` in place of `--cutoff 11` to search for the exact distance. [Matrix file format](docs/usage.md#physical-check-matrices) · [Rust symmetry, sharding and resume options](docs/usage.md#rust-cli)
 
 ### Python package
 
-QEDist **0.1** requires Python 3.10+ and a C++17 compiler on macOS or Linux. The native engine is compiled on first use. The core package uses the Python standard library. Open the extracted source or companion archive, or clone the Python package.
+QEDist **1.0** requires Python 3.10+ and a C++17 compiler on macOS or Linux. The native engine is compiled on first use. The core package uses the Python standard library. Open the extracted source or companion archive, or clone the Python package.
 
 ```sh
 git clone https://github.com/yeon-lee/QEDist.git
@@ -84,7 +59,7 @@ qedist certify examples/catalogue/lp-f2-20-4-3.json --cutoff 2 --out runs/lp20
 qedist audit runs/lp20
 ```
 
-This example certifies distance 3 for a 20-qubit code. Use a new output directory for each independent run. `qedist`, `cssdist`, and `python -m cssdist` invoke the same interface. A wheel can also be installed with `python -m pip install /path/to/qedist-0.1-py3-none-any.whl`. The source and companion downloads include the example files used here.
+This example certifies distance 3 for a 20-qubit code. Use a new output directory for each independent run. `qedist`, `cssdist`, and `python -m cssdist` invoke the same interface. A wheel can also be installed with `python -m pip install /path/to/qedist-1.0.0-py3-none-any.whl`. The source and companion downloads include the example files used here.
 
 ## Choose an input format
 
@@ -322,8 +297,6 @@ Export a run with `qedist export RUN --output bundle.tar.gz`. Lower-bound claims
 
 ## Examples and further documentation
 
-Across 50 paired searches on 32-core nodes, the `w30g-pgo` Rust build was 161.6 times faster than the original QEDist at the same cutoffs (geometric mean of wall-time ratios). [Paired CSS benchmark results and conditions](rust/benchmarks/qedist_50code_paired.md)
-
 For IBM’s $[[144,12,12]]$ gross code, QEDist verifies circuit fault distance 10 in each sector for one noisy syndrome cycle. Run `python -m cssdist.benchmarks.bb144 --search` to repeat the exclusions and check the witnesses. [BB144 circuit benchmark](cssdist/benchmarks/bb144/README.md)
 
 The paper catalogue lists every Appendix C result with its physical input, exclusion cutoff, timing and reproduction command. It includes the updated weighted-check measurements, Abelian and non-Abelian LP codes, and PP examples. [Paper catalogue and reproduction guide](docs/catalogue.md)
@@ -338,6 +311,35 @@ The earlier regular-frame examples remain in [examples/catalogue](examples/catal
 The AJ58 example supplies a completed exclusion through weight 19 and checked weight-20 logical operators, certifying distance 20 for a 1,972-qubit LP code. The Python source archive and the full repository include the verification bundle and replay command. [AJ58 verification example](validation/README.md) · [Benchmarking](docs/benchmarking.md) · [Recorded evidence](docs/evidence.md) · [Citation](docs/citation.md)
 
 The separate `main_v7` reproduction archive contains the manuscript's catalogue inputs, completed-execution records, measurement engines and numerical plotting data. Its guide provides commands for checking the evidence and repeating the comparisons. [Manuscript reproduction](docs/reproduction.md)
+
+## How to cite
+
+If you use QEDist or its Rust solver, QEDist-RS, please cite the QEDist paper.
+
+Jong Yeon Lee, *QEDist: Practical Exact Distance Certification for Stabilizer Codes*, [arXiv:2611.21709](https://arxiv.org/abs/2611.21709) (2026).
+
+```bibtex
+@misc{lee2026qedist,
+  title={{QEDist}: Practical Exact Distance Certification for Stabilizer Codes},
+  author={Jong Yeon Lee},
+  year={2026},
+  eprint={2611.21709},
+  archivePrefix={arXiv},
+  primaryClass={quant-ph},
+  url={https://arxiv.org/abs/2611.21709},
+}
+```
+
+Report the version used for your computations. Run `qedist-cli --version` on the Rust executable or `qedist --version` for the Python package.
+
+## Development history
+
+The prototype underlying QEDist was developed in late July 2026. It was subsequently used in the following two papers.
+
+- *Design Principles for Ultra-High-Rate Quantum Codes* (September 2026). [arXiv:2609.30069](https://arxiv.org/abs/2609.30069)
+- *Designing Group-Valued Codes with Full Regular Low-Weight Bases* (October 2026). [arXiv:2610.06820](https://arxiv.org/abs/2610.06820)
+
+Tai Hsuan Yang developed QEDist-RS, the Rust CSS solver, using the AI tools Neon and 6.2 Astra to optimize the search.
 
 ## License
 

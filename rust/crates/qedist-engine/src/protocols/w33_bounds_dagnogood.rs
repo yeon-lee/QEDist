@@ -2,13 +2,11 @@
 //! Wide (`MAX_WORDS = 48`), Typed & Slack-Tagged 4-Way Set-Associative Quantum DAG Nogood Cache.
 //!
 //! Upgrades `W31-B4` (`w31_bounds_nogood.rs`, which capped at `MAX_WORDS = 16` and aborted insertion
-//! on ANY single `S1a`/`flip_add` tight stabilizer hit, causing `>90%` taint rate!):
-//! 1. **Wide `MAX_WORDS = 48` (`n <= 3072`, `m <= 3072`):** Supports ALL 15 Stage-3 codes including
-//!    `pk_b3_1270` (`NW = 20`) and `bb_2880_w6` (`NW = 45`)!
+//! on a single `S1a`/`flip_add` tight stabilizer hit):
+//! 1. Stores up to 48 words per bitset (`n <= 3072` and `m <= 3072`).
 //! 2. **4-Way Set-Associative `4,096`-Entry Worker-Local Table (`1024` sets × `4` ways)** with
-//!    deterministic `rr_victim: [u8; 1024]` (reset on `reset_epoch`, NEVER salted with `epoch` ->
-//!    `100.000%` `gmt` `nodes(T) == nodes(1)` & `gshd` exact!).
-//! 3. **Typed Claims + Slack-Tagged Coset Guards (Unlocks `684-*` `283h`, `924` `66h`, `PP` `396h`!):**
+//!    deterministic `rr_victim: [u8; 1024]` reset on `reset_epoch`.
+//! 3. **Typed claims and slack-tagged coset guards.**
 //!    - Separates `state.w33_coset_events` (stabilizer `slack <= 0` events in `flip_add` / `s1a`
 //!      logged into `stab_log`!) from all other `state.prefix_dep_events` (`A8`/`A1b`/`S6a`/`W31-B2`/
 //!      `W33-B3`/`d4_prefix_dep`).

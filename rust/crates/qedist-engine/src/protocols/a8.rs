@@ -1,7 +1,5 @@
 //! Protocol `A8`: Universal Cayley / Automorphism-Prefix Exclusion (Theorem `A8.3`).
 //!
-//! Strictly implements `docs/proposals/algebra_protocols.md §10.2` and `verify/soundness_audit.md`
-//! (`Cond A8-1`, `Cond A8-2`, `Cond A8-3`, `Cond A8-4`):
 //! - Breaks intra-orbit translation symmetry even on FREE groups (`|Stab_G(r_k)| == 1`) using the
 //!   EXACT same global target `v* = argmin_{wt, <_pi} M` as `S2`, `A1a`, `S6b`, and `S11+S10+S9`!
 //! - `Cond A8-1`: In LP/anchor mode (`anchor_site > 0`), restricts to `G_block` preserving `[anchor, n)`.
@@ -627,7 +625,6 @@ pub fn apply_a8_transverse_bfs(
 ///     promotes `anchor_site` to `0` (`protocols/mod.rs` sets `is_anchor_subproblem = true; root_reps = vec![0]`)
 ///     and places ALL `w - 1` neighbors of `c_0` across BOTH `V_2` and `V_1` at `1..=w-1` (`Q_WIN_R1 = 64`)!
 ///   - `B <= 2` unlock: lowers `min_orbs: 4 -> 2` (retaining `anchor == 0 && max_stab_size >= 4` `A1b` guard!).
-/// Wave 22 `W22-C2` (`Cond W22-C2-1..8`, `Cond W22-C2-ASTRA-1..7`):
 /// Shared pure-`H_X` GF(2) Gauss-Jordan RREF over `active_cols` with optional RHS column `rhs_col`
 /// (strictly using `H_X` check rows, NEVER `stabilizers`!). Returns `(inconsistent, forced_zeros)`.
 fn rref_bitset_elim_rows<I, R>(
@@ -1508,7 +1505,6 @@ pub fn apply_a8_transverse_bfs_w29_bb9(
     }
 
     if use_w22_c2 {
-        // Wave 22 `W22-C2-WindowClean` (`Cond W22-C2-4`, `Cond W22-C2-ASTRA-3`):
         // exclude cumulative cascade-dead orbits (singleton peeling + homogeneous RREF matching
         // `build_with_r1_w22`!) from each root's `c_0` & BFS window, flushing dead orbits
         // immediately without growing a BFS window.
@@ -1810,7 +1806,7 @@ impl OrbitA8Table {
     }
 }
 
-/// Wave 25 `#05` (`out05_cpm_coset_a8.md §4`): affine representation `x_u = one ^ <linear, t>`
+/// Affine representation `x_u = one ^ <linear, t>`
 /// over free RREF parameters `t` for depth-2 sibling-conditioned `W22-C2` cascades.
 #[derive(Clone)]
 struct AffineSite {
@@ -2166,7 +2162,6 @@ struct TransverseRootTable {
     phase_c_flat: Vec<u16>,
 }
 
-/// Addendum 18h `Wave BB-1` (`+bbc`, `Theorem BB-Canon.1`, `Astra Max #125`):
 /// Zero-trust regular block restriction & exact L1d-resident canonicalizer.
 fn bbc_restrict(
     n: usize,
@@ -2953,7 +2948,6 @@ impl A8Protocol {
         Self::build_with_r1_w19(code, enable_r1, false)
     }
 
-    /// Wave 22 `W22-C2` (`Cond W22-C2-1..8`, `Cond W22-C2-ASTRA-1..7`):
     /// Pure-`H_X` GF(2) Gauss-Jordan RREF over `active_cols` with optional RHS column `rhs_col`
     /// (strictly using `code.hr(ci)`, NEVER `code.stabilizers`!).
     /// Retained as test reference against incremental `PureHx::fix`.
@@ -3382,7 +3376,6 @@ impl A8Protocol {
                             }
                         }
 
-                        // Wave 22 `W22-C2a` (`Cond W22-C2-2`, `Cond W22-C2-ASTRA-4`):
                         // homogeneous pure-`H_X` GF(2) RREF fixpoint lifting forced zeros to full orbits
                         // while keeping `in_fk` strictly `G`-invariant (via incremental `inc_phx`).
                         if use_w22_c2 {
@@ -3602,7 +3595,6 @@ impl A8Protocol {
                     }
                     phase_c_off.push((phase_c_flat.len() / phase_c_stride.max(1)) as u32);
 
-                    // Wave 22 `W22-C2b` (`Cond W22-C2-3, 7`, `Cond W22-C2-ASTRA-5`) +
                     // Wave 25B `G01a/b` (`PureHx` root forced-ones + dead-`O_1` + depth-2 `siblings`!):
                     let mut root_min_wt: u16 = 0;
                     let mut depth2_c0_effects: Vec<(u16, u16, Vec<u16>)> = Vec::new();

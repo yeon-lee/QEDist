@@ -425,7 +425,7 @@ impl<'a> W27Family<'a> {
         if len == 0 {
             return None;
         }
-        // Explicitly certify every recovered row is orthogonal to the entire kernel (`sol-review`).
+        // Verify that every recovered row is orthogonal to the entire kernel.
         for &a in &coeff[..len] {
             for &kv in ker {
                 if ((a & kv).count_ones() & 1) != 0 {
@@ -1108,7 +1108,6 @@ w27_entry! {
     ) -> Result<usize, ()> => collect_body
 }
 
-/// Wave 27 `W27-V` + `W27-Y` + `W27-AR` + `W27-BO` (`out_w27ar`, `out_w27bo`) + Astra Max `#102`
 /// 5-tier SIMD: Unified zero-heap Schur reduction of BOTH `S87`/`A9a` family rows AND
 /// `W25bQuotientCuts` (+ optional `BbBank` on `!PROBE_1R`) modulo `pivots` (`PW = 4`, `nw <= 48`).
 #[allow(dead_code)]
@@ -1811,8 +1810,8 @@ fn site_slot(table: &[u16; 256], edges: &[Edge; MAX_EDGES], site: u16) -> usize 
     }
 }
 
-/// 100% stack-resident zero-heap `T-Join` builder (`out_w27n §2` + Astra Max `#102` `MaybeUninit`
-/// + 5-tier SIMD) shared by both child `W19R2Scratch::probe_transfer` (`s14.rs`) and parent `S18-Cut`.
+/// Stack-resident `T-Join` builder using `MaybeUninit` and ISA-dispatched SIMD.
+/// Used by the child `W19R2Scratch::probe_transfer` and by the parent `S18-Cut`.
 pub struct TJoinBuilder<'a> {
     view: FrozenPw4<'a>,
     rows: [MaybeUninit<Candidate>; MAX_CANDIDATES],
@@ -2816,7 +2815,7 @@ fn top_k_below_demand(
     top_sum < demand
 }
 
-/// Wave 27 `W27-AT` (`out_w27at`, `#428`) + Astra Max `#102` 5-tier SIMD: Shared Schur reduction
+/// ISA-dispatched SIMD Schur reduction
 /// of `1_F` modulo `PW = 4` pivots (`last_k <= 255`, incl. `last_k == 0`).
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
@@ -3132,7 +3131,7 @@ fn parent_rank2_body<const L: u8>(
     )
 }
 
-/// Astra Max `#102` (`+r4hp`): Exact `208 B` `F_2^4` Hyperplane × Cardinality × Load-4 Deficit DP
+/// `+r4hp` — Exact `208 B` `F_2^4` Hyperplane × Cardinality × Load-4 Deficit DP
 /// and pure-stack arbitrary-rank `PackedBasis` `0 = 1` contradiction audit!
 #[derive(Clone, Copy)]
 pub(crate) struct R4Input<'a> {

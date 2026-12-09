@@ -1430,7 +1430,7 @@ struct Route {
     tag: u32,
 }
 
-/// Unified production & persisted Addendum-A routing hash (`#61` Blocker #3).
+/// Routing hash shared by the live search and its stored vectors.
 /// Matches `addendum_a_lane` bit-for-bit (tag=lane0>>32, block=lane1, start=lane2&511, stride=(lane3|1)&511).
 fn route(seed: u64, key: &[usize], single_tag: bool) -> Route {
     let tag = if single_tag {
@@ -1975,7 +1975,7 @@ pub fn probe_quotient_mitm(
 // Wave-4 Fusion (#60 Priority #1): Theorem 2.3 + Prefix-Dom (#4) + Pack-k (#2)
 // ============================================================================
 
-/// Mandatory soundness guard for `#4 Prefix-Dom / Sub-Prefix-Dom` (`audit_fuse_neon_prefixdom_packk.md`).
+/// Precondition for prefix and sub-prefix dominance pruning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PrefixDomGuard {
     pub allow_coset: bool,
@@ -3115,7 +3115,7 @@ mod tests {
         assert_eq!(addendum_a_lane(0, 1, &ids) & 127, 61);
         assert_eq!(addendum_a_lane(0, 2, &ids) & 511, 385);
         assert_eq!((addendum_a_lane(0, 3, &ids) | 1) & 511, 461);
-        // Verify production `route()` matches Addendum-A persisted vector bit-for-bit (#61 Blocker #3)!
+        // Check that `route()` reproduces the stored test vector.
         let r = route(0, &[1, 4, 9], false);
         assert_eq!(r.tag, 0x6b9c_09af);
         assert_eq!(r.block & 127, 61);
@@ -3188,7 +3188,7 @@ mod tests {
 
     #[test]
     fn pack_k_b8_triple_intersection_and_cap_defer() {
-        // Concrete B=8 failure fixture from audit_fuse_neon_prefixdom_packk.md §2:
+        // Regression for unsound prefix dominance at budget 8:
         // 12 sites, packed rows {0,1,2,3}, {4,5}, {6,7}, {8,9}, plus adjacent pairs (i, i+1).
         // Unique admissible residual R = {1,2,3,5,7,9,10,11} (triple intersection on row 0!).
         let mut rows: Vec<Vec<u32>> = vec![
@@ -3251,7 +3251,7 @@ mod tests {
 
     #[test]
     fn theorem_2_3_zero_residual_exact_wt_and_certified_floor() {
-        // Audit §3 counterexample: n=3, H=[], R=<{2}>, ker H=<{2}, {0,1}>, u={0,1}, h=1.
+        // Regression: n=3, H=[], R=<{2}>, ker H=<{2}, {0,1}>, u={0,1}, h=1.
         // Under exact-weight 3, u={0,1} fails weight 3, yet {0,1,2} is valid!
         // Because u not in R, Theorem 2.3 MUST NOT prune u!
         let a = detect_from_generators(3, &[vec![0, 1]], &[]).unwrap();

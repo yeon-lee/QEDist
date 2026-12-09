@@ -1,10 +1,6 @@
 //! Protocol `S12ab` (`W6-A` / `W6-B`): Unified Monotonic Bitboard-Accelerated `SCALE=256`
 //! Water-Filling + `K`-Hop Residual-Slack Augmenting-Chain Parity-Cut Dual Ascent +
 //! Global `RC-0` Variable Fixing + Top-`b` Bound + `A9a-Polish` Co-Design.
-//!
-//! Strictly implements `docs/proposals/search_protocols.md §22.1, §22.5`,
-//! `docs/proposals/hardware_architecture_w6.md §4.1`, and `verify/soundness_audit.md`
-//! (`Cond S12-1..7`, `Cond S12-3b`, `Cond W6-ALG-A9`).
 
 use std::cell::RefCell;
 
@@ -130,7 +126,7 @@ fn check_other_tight_in_row(
     j: usize,
     pivot: usize,
 ) -> i32 {
-    // Wave-7 `CODE-W7-ND3` (Astra `#249`): scan ACTUAL `hr_u16` length for ALL single-word widths
+    // Scan ACTUAL `hr_u16` length for ALL single-word widths
     // `<= 64` (never read padded fixed-slot sentinels that could OOB `tight` at word `n_words`!).
     if code.single_word_checks && code.has_u16_hr {
         // Cond W6-HW-4: `tight` is strictly a subset of `free_mask`, so forbidden sites read 0!
@@ -1033,7 +1029,7 @@ mod w7_nd3_tests {
 
     #[test]
     fn w7_nd3_s12_actual_len_and_code24_boundary_parity() {
-        // Astra `#249` ND3 OOB guard: n = 9216 => n_words = 144, bitboard_words = 145,
+        // Regression for the single-word length guard: n = 9216 gives n_words = 144, bitboard_words = 145,
         // `tight` scratch has exact length 144 (NO 145th sentinel word!).
         // Include mixed widths (8, 12, 16, 17, 19, 64) and verify exact zero/one/many parity.
         let n = 9216usize;

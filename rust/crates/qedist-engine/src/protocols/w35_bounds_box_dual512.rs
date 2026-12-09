@@ -2,8 +2,6 @@
 //! Wave-12B Lever #1 — Offline-Mined 512-Lane Box-Dual / `{0, 1/2}`-CG / `S2-StabCap` Bank
 //! (`W35BD512`, `code_prep.bin` Section 1 `DualCokerBank` `version = 2`).
 //!
-//! Strictly implements locked `docs/proposals/code/w34_tiered/wave12/turnkey_w12b_offline_prep_512bank.md`
-//! including ALL 5 mandatory `@verifier` `#281` guards:
 //! 1. **Exact `i32` `budget_q` (never clamped down!):** `budget_q = i32::from(q_scale) * eff_b`,
 //!    exact fail-open bailout if `budget_q > 32_000`, `simd_thresh_i16 = (budget_q - 3*Q - 1).clamp(..)`,
 //!    and Stage-2 pruning/early-exit/best-lane comparison strictly in `i32`.
@@ -2885,7 +2883,7 @@ mod tests {
             );
         }
 
-        // 4. Reject duplicate `RawCheck { row }` cuts that would otherwise wrap `i16` in `raw_w` (`#303` Blocker #2)!
+        // 4. Reject duplicate `RawCheck { row }` cuts that would otherwise wrap `i16` in `raw_w`!
         let dup_raw_bank = Bd512WireBank {
             css_side: 0,
             q_scale: 120,
@@ -2907,10 +2905,10 @@ mod tests {
         let enc_dup = dup_raw_bank.encode_padded_8().unwrap();
         assert!(
             BoxDual512Bank::decode_and_certify(&enc_dup, &code, 0).is_err(),
-            "#303 Blocker #2: duplicate RawCheck row MUST be rejected!"
+            "duplicate RawCheck row was accepted"
         );
 
-        // 5. Verify canonical 68-byte + trailing 32-byte SHA-256 `W35SURV1` layout & tamper/order rejection (`#303` Blocker #1)!
+        // 5. Verify canonical 68-byte + trailing 32-byte SHA-256 `W35SURV1` layout & tamper/order rejection!
         let fp = CodeFingerprint::from_csr(&code);
         let good_rec = SurvivorTraceRecord {
             wt: 2,

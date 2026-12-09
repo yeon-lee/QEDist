@@ -1,7 +1,6 @@
 //! Wave 34 Pillar `W34-B3` (`--w34-rc-branch` / `+w34rcbranch` & `--w34-d4pair` / `+w34d4pair`):
 //! 100% Stateless `gmt`-Safe Exponential-`rc4` Check Selector & Two-Site `D4` Failed-Literal Blocker!
 //!
-//! Strictly implements `docs/proposals/code/w34/w34_turnkey_spec.md §2 (W34-B3)` + `#90` guard #2:
 //! - **100% Stateless per Node (`gmt` work-stealing safe!):** ZERO worker-local conflict counters
 //!   or history tables that could diverge between `-t 1` and `-t 4` under dynamic work-stealing.
 //! - **`+w34rcbranch` (`select_check_w34_rcbranch`):**

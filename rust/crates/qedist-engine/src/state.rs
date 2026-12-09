@@ -50,7 +50,7 @@ pub enum FractionalMode {
     Denom(u16),
 }
 
-/// Wave 9/10 `CleanStrip-Dual` sector dispatch mode (`turnkey_w10_midtree_2x10x.md` §1/§4).
+/// Select which CleanStrip sector to search.
 /// `Auto` is a CLI dispatcher value; only resolved `SubproblemV` (`1`), `SubproblemH` (`2`),
 /// `SubproblemHThin` (`3`), and `SubproblemHRem` (`4`) enter the bounds probe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +133,7 @@ pub struct SolverConfig {
     pub cutoff: usize,
     pub threads: usize,
     pub time_limit_secs: f64,
+    /// Maximum newly visited DFS nodes per subproblem, across all workers.
     pub node_cap: u64,
     pub use_coset_pruning: bool,
     pub use_parity_cutoff: bool,
@@ -171,11 +172,11 @@ pub struct SolverConfig {
     pub frontier_ckpt_out: Option<std::path::PathBuf>,
     /// Source `FrontierCheckpointV2` path for level-2 child shard resume (legacy/test fallback).
     pub resume_frontier_path: Option<std::path::PathBuf>,
-    /// Pre-verified in-memory `FrontierCheckpointV2` loaded once by CLI (`#61` HIGH #3 TOCTOU fix).
+    /// Verified frontier checkpoint shared by the CLI and workers to avoid reopening the file.
     pub resume_frontier_loaded: Option<std::sync::Arc<crate::frontier_split::FrontierCheckpointV2>>,
-    /// Ordered multi-level shard slice chain applied sequentially on fresh post-resume sectors (`#61` CRITICAL #1).
+    /// Nested shard slices to apply in order to fresh sectors after resuming.
     pub shard_chain: Vec<(usize, usize)>,
-    /// Ordered subtask-plan SHA-256 bound into `FrontierCheckpointV2` (`#61` HIGH #4).
+    /// SHA-256 digest of the ordered subtask plan stored in `FrontierCheckpointV2`.
     pub frontier_plan_sha256: [u8; 32],
     /// Sector key bound into `FrontierCheckpointV2`.
     pub frontier_sector_key: String,
@@ -194,8 +195,8 @@ pub struct SolverConfig {
     /// Wave 36 `[CODE-W3A-1]`: optional pre-certified in-memory `W35ORB01` multi-sector wire bundle
     /// (`(css_side, bytes)`) so single-campaign auto-promotion never mines `SecV`/`SecH` twice.
     pub auto_orbit_parity_wire: Option<std::sync::Arc<(u8, Vec<u8>)>>,
-    /// Astra `#107` seal: expected certified `(id_v, id_h)` SHA-256 bank identities bound into the
-    /// promoted campaign digest; workers MUST verify decoded bank IDs against these when `Some`.
+    /// Expected SHA-256 identities for the vertical and horizontal orbit-parity banks.
+    /// When supplied, workers must match both decoded banks to the campaign digest.
     pub auto_orbit_parity_bank_ids: Option<([u8; 32], [u8; 32])>,
 }
 
@@ -602,7 +603,7 @@ pub struct W35BridgeStats {
     pub box_dual512_prunes: u64,
     #[serde(default)]
     pub box_dual512_locks: u64,
-    // === Wave-12C `W35ORB01` (`<0.2-1.5 us` `NEON-W12-ORBIT-PARITY` Dual) ===
+    // Orbit-parity dual statistics (`W35ORB01`).
     #[serde(default)]
     pub orbit_parity_calls: u64,
     #[serde(default)]
@@ -798,6 +799,10 @@ pub struct SearchResult {
     pub isa_level: IsaLevel,
     pub completed_frontier_tasks: u64,
     pub total_frontier_tasks: u64,
+    /// Number of resumable subtrees serialized by a timed frontier checkpoint.
+    pub checkpoint_remaining_tasks: Option<u64>,
+    /// Why an incomplete search stopped.
+    pub stop_reason: Option<&'static str>,
     pub progress_pct: f64,
     pub shard_index: Option<usize>,
     pub shard_total: Option<usize>,
@@ -875,9 +880,8 @@ impl Default for S76OrderHints {
     }
 }
 
-/// Astra Max `#99` Batch 2 + `#116` (`+s18inh`): `48`-depth `valid_mask`-indexed parent D4
-/// certificate bank (`nw <= 48`, `16` verified RREF singletons per slot, `0` new `<const NW>`,
-/// `S33/S71a`-immune, `W25-INT-09` `nodes(T) == nodes(1)`!).
+/// Parent D4 certificate bank for `+s18inh`. A depth-indexed validity mask covers
+/// 48 slots, each with up to 16 verified RREF singletons for `nw <= 48`.
 pub const W29_INH_MAX_W: usize = 48;
 pub const W29_INH_SLOTS: usize = 48;
 pub const W29_INH_SINGLETONS: usize = 16;
@@ -1266,7 +1270,8 @@ pub struct SearchState {
     /// Wave 20 `W20-S85` (`S85-Det3`, `Cond W20-S85-MT`): compact frontier-task-local `dom/wdeg` weights.
     pub wdeg: Vec<u16>,
     pub wdeg_min_depth: u8,
-    /// Wave 25B `G11-2`: set true on any `wdeg` bump; cleared on `frame.wt <= 4` unwind for exact `nodes(T)==nodes(1)`!
+    /// Set when a branching weight changes. Clear when restoring the initial weights
+    /// above the subtree's `wdeg_min_depth`.
     pub wdeg_dirty: bool,
     /// Wave 20 Addendum 9 (`Cond W20-Prog-1`): current task's frontier bucket ID (`u32::MAX` if untracked).
     pub current_frontier_id: u32,
@@ -1431,8 +1436,8 @@ pub struct SearchState {
     pub task_escalated: bool,
     /// Single boxed scratch bundle for Wave-35 kernel accelerators (8 bytes `None` on Tier 0!).
     pub w35_kernel: Option<Box<W35KernelScratch>>,
-    /// Wave-10.2b `NEON-C19-RC-BRANCH` (`#210` Guard #5): suggested unsatisfied odd check from Stage-2
-    /// `BoxDual` (`None` reset in BOTH `SearchState::reset()` and start of `prepare_node`).
+    /// Unsatisfied check suggested by the second BoxDual stage. Clear it in both
+    /// `SearchState::reset()` and `prepare_node` so no suggestion survives into another node.
     pub w35_rc_branch_row: Option<usize>,
     /// Wave-11 `G7` (`#242` Guard #1): certified `rc_forced` (`x_j = 1`) sites exported from Stage-2
     /// `BoxDual` for real trail `block_site` + `flip_add` + `'prep_loop` restart (`0` alloc via reuse).
@@ -2053,8 +2058,8 @@ impl SearchState {
 
     /// Wave 9 `W9-INT2b`: Fused single-pass `block_site` + `S1a` dead/unit-check queueing!
     /// Eliminates the duplicate `vc_packed` CSR walk and store-to-load forwarding round-trip in `S1a`.
-    /// ALWAYS finishes XORing every incident check of `site` before returning `false` so `available`
-    /// remains 100% invariant with `block_trail` / `unblock_to` (`#399` Bug #1 fix!).
+    /// Update every check incident to the site before returning `false`. This keeps
+    /// `available` consistent with `block_trail` when `unblock_to` rolls the branch back.
     #[inline(always)]
     pub fn block_site_and_queue_unit(&mut self, code: &CsrCode, site: usize) -> bool {
         let w = site >> 6;

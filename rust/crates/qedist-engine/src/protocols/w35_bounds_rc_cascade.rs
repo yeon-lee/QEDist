@@ -1,23 +1,23 @@
 #![forbid(unsafe_code)]
-//! Wave-10.2b Pillar B — Full-Code `NEON-C19-RC-WRREF` + `NEON19-5` Universal `Q = 1024`
-//! Deficit-Cokernel Bridge + `NEON-C19-RC-BRANCH` (`w35_bounds_rc_cascade.rs`).
+//! Full-code reduced-cost row reduction, a `Q=1024` deficit-cokernel bound,
+//! and reduced-cost branch selection.
 //!
 //! Runs strictly on Stage-2 (`PostS18`) `BoxDual` (`w35_bounds_box_dual.rs`) survivors when
-//! `rc_forced_glob.is_empty()` (`Cond NEON-C19-VER-1`, `#209`/`#210`):
-//! 1. **Full-Code 2-Pass Gauss-Jordan `NEON-C19-RC-WRREF` (`|U_rc| <= 1024`):**
-//!    - Fits all 5 non-PK LP/PP priority codes natively (`630, 640, 994, 996, 1000 <= 1024`)
-//!      plus RC-filtered `pk_b3_1270`; fails closed (`Skipped`) if `|U_rc| > 1024` (NEVER truncates!).
-//!    - True 2-pass Gauss-Jordan RREF (`Cond NEON-C19-2`) + exact cardinality parity when
+//! `rc_forced_glob.is_empty()`:
+//! 1. **Full-code two-pass Gauss–Jordan elimination (`|U_rc| <= 1024`):**
+//!    - Accepts all surviving reduced-cost columns when they fit the workspace.
+//!      Returns `Skipped` if `|U_rc| > 1024` without truncating the column set.
+//!    - Combines two-pass RREF with exact cardinality parity when
 //!      `0 <= gap_q < 1024` + disjoint `VarFixState { Open, F0, F1 }` RC-penalty & pair-equivalence
-//!      cascade (`Cond NEON-C19-VER-2`) + `Theorem NEON-BB-RREF-CARD`.
+//!      cascade and the odd-pivot cardinality bound.
 //!    - Exports ONLY `F0` locks (`x_j = 0`) for monotonic `state.u_alive` shrink.
-//! 2. **`NEON19-5` Universal `Q = 1024` Deficit-Cokernel Bridge (`0 <= gap_q <= 3072`):**
-//!    - Enforces ALL `Cond C19-NEON-VER-3` fail-closed guards (exact `100%` coverage of `live`,
+//! 2. **`Q=1024` deficit-cokernel bound (`0 <= gap_q <= 3072`):**
+//!    - Checks the complete `live` set before using the bound (exact coverage,
 //!      unique in-range `local_to_global`, non-negative `d_pos`/`r_neg`/`gap_q`).
 //!    - Runs exact `i128` `CokerBasis` + `EXACT-D` + `PEEL-1/2` + `s_min = 3` + epoch-tagged
 //!      64-bit-hash `S3` + lazily allocated `65,536`-slot epoch-tagged `COKER-PACK-MITM4` (`|U| <= 256`,
 //!      NEVER `0u64` empty sentinel, `#210` Guard #1!). Strictly prune-only.
-//! 3. **`NEON-C19-RC-BRANCH` (`select_rc_branch_hint`):**
+//! 3. **Reduced-cost branch selection (`select_rc_branch_hint`):**
 //!    - Selects tightest odd check `r*` and orders its live options ascending by `(r_q[v], v)`.
 
 use crate::csr::CsrCode;
@@ -167,7 +167,7 @@ pub struct RcCascadeScratch {
     /// Output newly proved `F1` (`x_j = 1`) global qubit IDs from `run_rc_wrref_q`.
     pub f1_glob: Vec<u32>,
 
-    // `NEON19-5` `Q=1024` Bridge scratch
+    // Scratch for the `Q=1024` bound.
     basis: CokerBasis,
     p_cols_words: Vec<u64>,
     p_eff_words: Vec<u64>,
@@ -240,7 +240,7 @@ impl RcCascadeScratch {
         self.hash_epoch
     }
 
-    /// True 2-pass Gauss-Jordan RREF insertion (`Cond NEON-C19-2`).
+    /// Two-pass Gauss–Jordan RREF insertion.
     /// Returns `Err(())` iff `0 == 1` contradiction is derived!
     fn insert_rref(
         &mut self,
@@ -304,14 +304,14 @@ impl RcCascadeScratch {
 }
 
 // ---------------------------------------------------------------------------
-// Full-Code 2-Pass Gauss-Jordan `NEON-C19-RC-WRREF` (`§2.2`, `#210` Guard #3)
+// Full-code two-pass reduced-cost RREF.
 // ---------------------------------------------------------------------------
 
-/// Run full-code 2-pass Gauss-Jordan `NEON-C19-RC-WRREF` on surviving live columns `u_rc_glob`
+/// Run two-pass Gauss–Jordan reduction on surviving live columns `u_rc_glob`
 /// (`|U_rc| <= 1024`) with exact `i128` reduced costs `r_q_u`, `gap_q >= 0`, and unit weight scale
 /// `q_scale > 0` (`60` for `Q=60` direct path, `1024` for `BoxDual`).
 ///
-/// **Preconditions enforced fail-closed (`#210` #3 / `Cond NEON-C19-VER-1`):**
+/// **Preconditions checked before pruning:**
 /// - Caller MUST ONLY call when `rc_forced_glob.is_empty()`!
 /// - `u_rc_glob` must cover 100% of `live`, have strictly unique indices `< code.n`, and
 ///   satisfy `u_rc_glob.len() <= RC_WRREF_MAX_COLS` (NEVER truncates!).
@@ -410,7 +410,7 @@ pub fn run_rc_wrref_q(
         }
     }
 
-    // 3. Disjoint `VarFixState { Open, F0, F1 }` RC-penalty & pair-equivalence cascade (`Cond NEON-C19-VER-2`).
+    // 3. Disjoint `VarFixState { Open, F0, F1 }` penalties and propagation through equivalent pairs.
     for slot in &mut sc.state_var[..u_len] {
         *slot = VarFixState::Open;
     }
@@ -535,7 +535,7 @@ pub fn run_rc_wrref_q(
         }
     }
 
-    // 4. `Theorem NEON-BB-RREF-CARD`: odd pivot lower bound `odd_pivs > eff_b + max_gain`.
+    // 4. Odd-pivot lower bound: `odd_pivs > eff_b + max_gain`.
     let mut odd_pivs = 0usize;
     for w in 0..nw_u {
         let mut pm = sc.piv_present[w];
@@ -619,14 +619,14 @@ pub fn run_rc_wrref(
 }
 
 // ---------------------------------------------------------------------------
-// `NEON19-5` Universal `Q = 1024` Deficit-Cokernel Bridge (`§2.3`, `Cond C19-NEON-VER-3`)
+// `Q=1024` deficit-cokernel bound.
 // ---------------------------------------------------------------------------
 
-/// Run `NEON19-5` Universal `Q = 1024` Deficit-Cokernel Bridge (`EXACT-D` + `PEEL-1/2` + `s_min = 3`
+/// Run the `Q=1024` deficit-cokernel bound (`EXACT-D` + `PEEL-1/2` + `s_min = 3`
 /// + epoch-tagged `S3` + lazy epoch-tagged `COKER-PACK-MITM4` for `|E_eff| <= 256`) in exact `i128`.
-/// Strictly prune-only; enforces ALL `Cond C19-NEON-VER-3` fail-closed guards!
+/// Only prunes after validating the input sets and deficits.
 #[allow(clippy::too_many_arguments)]
-pub fn run_neon19_q1024_bridge(
+pub fn run_q1024_bridge(
     code: &CsrCode,
     row_hashes: &[u64],
     live: &[u64],
@@ -645,7 +645,7 @@ pub fn run_neon19_q1024_bridge(
     let mw = m.div_ceil(64);
     let k_len = local_to_global.len();
 
-    // `Cond C19-NEON-VER-3` fail-closed input validation!
+    // Validate the input before applying the bound.
     if n == 0
         || m == 0
         || mw > COKER60_MAX_M_WORDS
@@ -1167,7 +1167,7 @@ pub fn run_neon19_q1024_bridge(
 }
 
 // ---------------------------------------------------------------------------
-// `NEON-C19-RC-BRANCH` (`§2.4`)
+// Reduced-cost branch selection.
 // ---------------------------------------------------------------------------
 
 /// Select odd check `r*` minimizing `(live_deg(r), Reverse(sum r_q_pos), r)` and populate
@@ -1258,7 +1258,7 @@ pub fn select_rc_branch_hint(
 }
 
 // ---------------------------------------------------------------------------
-// Comprehensive Wave-10.2b Pillar B Test Suite (`turnkey_w10_lp_pp_neon19.md` §4 #2)
+// Reduced-cost cascade tests.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1324,7 +1324,7 @@ mod tests {
     fn test_w10_rc_wrref_exhaustive_2n_ver1_ver2() {
         // 1,000+ exhaustive `2^n` checks testing full-code 2-pass Gauss-Jordan RREF,
         // `VarFixState { Open, F0, F1 }`, `p != q && Open && Open` pair check, `0 <= gap_q < 1024`
-        // cardinality parity, `NEON-BB-RREF-CARD`, `F0`-only export, and overflow fail-closed!
+        // cardinality parity, the odd-pivot cardinality bound, `F0`-only export and overflow handling.
         let mut rng = 0xFACE_B00C_1024_2026u64;
         let mut bd_sc = BoxDualScratch::default();
         let mut rc_sc = RcCascadeScratch::default();
@@ -1380,7 +1380,7 @@ mod tests {
                     continue;
                 };
                 if rc_forced_len > 0 {
-                    // `Cond NEON-C19-VER-1`: skip RC-WRREF when any site was forced!
+                    // Skip reduced-cost RREF if any site was forced.
                     continue;
                 }
                 let gap_q = i128::from(BOX_Q_SCALE) * i128::from(eff_b as u64) - lb_q;
@@ -1463,9 +1463,9 @@ mod tests {
     }
 
     #[test]
-    fn test_w10_neon19_q1024_bridge_ver3() {
-        // 1,000+ exhaustive `2^n` checks covering `NEON19-5` `Q=1024` Bridge (`EXACT-D/PEEL/S3/MITM4`)
-        // AND all `Cond C19-NEON-VER-3` fail-closed guards!
+    fn test_q1024_bridge_input_checks() {
+        // Compare the `Q=1024` bridge to exhaustive enumeration (`EXACT-D/PEEL/S3/MITM4`)
+        // and exercise the input-validation checks.
         let mut rng = 0x5151_1024_BEEF_9999u64;
         let mut bd_sc = BoxDualScratch::default();
         let mut rc_sc = RcCascadeScratch::default();
@@ -1553,7 +1553,7 @@ mod tests {
                 }
 
                 let sols = brute_all_sols(&code, live_after[0] as u32, syn_mask, eff_b);
-                let br = run_neon19_q1024_bridge(
+                let br = run_q1024_bridge(
                     &code,
                     &row_hashes,
                     &live_after,
@@ -1580,27 +1580,27 @@ mod tests {
 
         assert!(ran >= 300, "ran {ran} Q1024 Bridge exhaustive cases (prunes={bridge_prunes})");
 
-        // Explicit `Cond C19-NEON-VER-3` fail-closed rejection checks:
+        // Reject inputs that fail the bridge preconditions:
         let c3 = make_csr(3, &[vec![0, 1], vec![1, 2]]);
         let rh = build_row_hashes(2);
         // Duplicate site in `local_to_global` -> Survived!
         assert_eq!(
-            run_neon19_q1024_bridge(&c3, &rh, &[0b111], &[0b11], 2, 1024, &[0, 0, 2], &[1, 1, 1], &[0, 0, 0], q_params, &mut rc_sc),
+            run_q1024_bridge(&c3, &rh, &[0b111], &[0b11], 2, 1024, &[0, 0, 2], &[1, 1, 1], &[0, 0, 0], q_params, &mut rc_sc),
             Q1024BridgeOutcome::Survived
         );
         // Omitted live site -> Survived!
         assert_eq!(
-            run_neon19_q1024_bridge(&c3, &rh, &[0b111], &[0b11], 2, 1024, &[0, 1], &[1, 1], &[0, 0], q_params, &mut rc_sc),
+            run_q1024_bridge(&c3, &rh, &[0b111], &[0b11], 2, 1024, &[0, 1], &[1, 1], &[0, 0], q_params, &mut rc_sc),
             Q1024BridgeOutcome::Survived
         );
         // Negative `d_pos` -> Survived!
         assert_eq!(
-            run_neon19_q1024_bridge(&c3, &rh, &[0b111], &[0b11], 2, 1024, &[0, 1, 2], &[-1, 1, 1], &[0, 0, 0], q_params, &mut rc_sc),
+            run_q1024_bridge(&c3, &rh, &[0b111], &[0b11], 2, 1024, &[0, 1, 2], &[-1, 1, 1], &[0, 0, 0], q_params, &mut rc_sc),
             Q1024BridgeOutcome::Survived
         );
         // Negative `gap_q` -> Survived!
         assert_eq!(
-            run_neon19_q1024_bridge(&c3, &rh, &[0b111], &[0b11], 2, -1, &[0, 1, 2], &[1, 1, 1], &[0, 0, 0], q_params, &mut rc_sc),
+            run_q1024_bridge(&c3, &rh, &[0b111], &[0b11], 2, -1, &[0, 1, 2], &[1, 1, 1], &[0, 0, 0], q_params, &mut rc_sc),
             Q1024BridgeOutcome::Survived
         );
     }
@@ -1767,7 +1767,7 @@ mod tests {
             RcWrrefOutcome::Skipped
         );
 
-        // 3. Forced `2^-64` hash collision (`row_hashes = all 0`) in `run_neon19_q1024_bridge` (`C1` #1)
+        // 3. Force all row hashes to collide in `run_q1024_bridge`.
         //    + `#270` Guard #2 (`def > cur_gap_q` with `r_neg[i] > 0` MUST NOT be skipped!):
         let c2 = make_csr(2, &[vec![0], vec![1]]);
         let zero_rh = vec![0u64; 2];
@@ -1776,7 +1776,7 @@ mod tests {
         // `col(0)={0}` in `P_cols` (`d_pos=0`), `col(1)={1}` has `d_pos=100`, `h_q == 0` due to all-zero hashes,
         // `syndrome = {1}`, `gap_q = 100` -> MUST NOT falsely absorb `col(1)` into `P_eff` and MUST SURVIVE!
         assert_eq!(
-            run_neon19_q1024_bridge(
+            run_q1024_bridge(
                 &c2,
                 &zero_rh,
                 &[0b11],
@@ -1799,7 +1799,7 @@ mod tests {
         let mut q_p1 = q_p;
         q_p1.max_peel_rounds = 1;
         assert_eq!(
-            run_neon19_q1024_bridge(
+            run_q1024_bridge(
                 &c3g,
                 &rh3,
                 &[0b111],
@@ -1820,7 +1820,7 @@ mod tests {
             "#270 Guard #2: d_pos[2]=500 > gap_q=100 with r_neg[2]=100 > 0 MUST remain in e_eff!"
         );
         assert_eq!(
-            run_neon19_q1024_bridge(
+            run_q1024_bridge(
                 &c3g,
                 &rh3,
                 &[0b111],

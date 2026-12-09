@@ -23,7 +23,7 @@ Times are wall-clock seconds for all attempts, including the quantum Tanner time
 
 ## Per-code results
 
-The reference column records the distance or bound used to select the cutoff. A completed exclusion through `W` proves `d ≥ W + 1`. A matching upper bound is needed for an exact distance. The [sixteen-thread runs](bench_100_lt2k_heavy16_results.md) used deeper cutoffs on selected instances, including rows 89 and 90 where the deeper searches found weight-24 witnesses.
+The reference column records the distance or bound used to select the cutoff. Later witnesses tighten three of these intervals in the [distance catalogue](qedist_50code_paired.md#nine-selected-open-intervals). A completed exclusion through `W` proves `d ≥ W + 1`. A matching upper bound is needed for an exact distance. The [sixteen-thread runs](bench_100_lt2k_heavy16_results.md) used deeper cutoffs on selected instances, including rows 89 and 90 where the deeper searches found weight-24 witnesses.
 
 | # | Category | Code | `n` | `k` | Distance or reference value | `w` | Tested `W` | Certified LB | Status | Time (4c OSG) | Nodes |
 |---:|---|---|---:|---:|---|---:|---:|---|---|---:|---:|

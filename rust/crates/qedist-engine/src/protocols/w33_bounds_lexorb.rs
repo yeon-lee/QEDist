@@ -19,7 +19,7 @@
 //!    read-only (with local forced-0/forced-1 closure) to mark canonically dominated options `impossible = true`!
 //! 4. **Joint `g(v ^ z)` (`+w33lexstab`):** Extends saturated even-weight stabilizer canonicality to
 //!    the full `|G_act| <= 4096` group (`wt <= 6`).
-//! - 100% pure portable safe Rust (`0` `unsafe`), stateless (`nodes(T) == nodes(1)`, `gshd`, `gisa` exact).
+//! - The reduction uses safe, portable Rust and keeps no mutable per-node history.
 
 use std::collections::{HashSet, VecDeque};
 

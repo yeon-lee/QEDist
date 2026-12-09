@@ -249,7 +249,7 @@ impl CokerRowBandit {
     }
 }
 
-/// Ordered sibling option package returned by Strong Branching (`turnkey_kernel_tier.md §5`).
+/// Sibling options in strong-branching order.
 /// `impossible` bit `j` refers strictly to `opts[j]` under the sibling-zero spine `opts[0..j] = 0`;
 /// NEVER promote a `j > 0` spine prune into a parent-wide `block_site(opts[j])`!
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,8 +587,8 @@ impl StrongBranchScratch {
 }
 
 // ============================================================================
-// Wave-3 Addendum C §2 (`#46`): `j == 0` parent-scoped failed-literal harvest
-// + bounded 2-ply top-2 finalist lookahead (`turnkey_w3_sb_straggler.md §2`).
+// Parent-scoped failed literals when `j == 0`,
+// with a two-ply lookahead on the leading two candidates.
 // ============================================================================
 
 #[derive(Clone, Copy, Debug)]
@@ -871,8 +871,7 @@ pub fn select_two_ply_sb<K: SbAdapter<D>, const D: usize>(
 }
 
 // ============================================================================
-// Wave-3 Addendum C §3 (`#46`): 64-entry verified FIFO conflict ring
-// (`turnkey_w3_sb_straggler.md §3`).
+// Verified conflict ring with 64 entries and FIFO replacement.
 // ============================================================================
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1111,7 +1110,6 @@ mod tests {
 
     #[test]
     fn adversary_111_sibling_spine_never_blocks_parent_b() {
-        // Mandatory `turnkey_kernel_tier.md §5` adversary:
         // Constraint `a = b = c` with odd residual row `(a, b, c)`, order `[0, 1, 2]`.
         // Unique valid completion is `111` (all three = 1).
         // Under sibling-zero spine, child j=1 (`a=0, b=1`) is IMPOSSIBLE, yet `b=1` MUST NOT
@@ -1152,7 +1150,7 @@ mod tests {
         assert!(f.contains(0, true) && f.contains(1, true) && f.contains(2, true));
         assert!(!f.contains(1, false));
 
-        // Regression test (`#36` audit): `ProbeOutcome::Open { child_slack: -1 }` without
+        // Regression: `ProbeOutcome::Open { child_slack: -1 }` without
         // `Impossible` or `child.conflict()` MUST stay live and NEVER block/prune!
         let mut sc2 = StrongBranchScratch::new(3, 3, 6);
         let out2 = sc2.select(
@@ -1567,7 +1565,7 @@ mod tests {
 
     #[test]
     fn w4_ordered_adapter_111_never_harvests_conditional_later_sibling() {
-        // Astra `#107` seal: drive `a^b^c=1, a^b=0, b^c=0` (`111` unique solution) through
+        // Exercise `a^b^c=1, a^b=0, b^c=0` (unique solution `111`) through
         // `select_two_ply_sb` (`SbAdapter`). Under `j=1` (`a=0, b=1`), `a^b=0` is Dead,
         // while `j=0` (`a=1`) is Open. Ordered adapter MUST NOT harvest `b=0` (`install_zero`).
         struct Mock111 {
@@ -1597,7 +1595,7 @@ mod tests {
             fn add(&self, acc: &mut u32, obs: u32) { *acc += obs; }
             fn finish(&self, acc: u32) -> u32 { acc }
             fn replay_one(&mut self, q: usize, _: &mut SbWork<'_>) -> SbAttempt<bool> {
-                // Astra `#147` seal: return `Ok(true)` and record call so deleting the `j == 0`
+                // Return `Ok(true)` and record the call so removing the `j == 0`
                 // ordinal guard IMMEDIATELY triggers `install_zero` & fails this test!
                 self.replay_calls.push(q);
                 Ok(true)

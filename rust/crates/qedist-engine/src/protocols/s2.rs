@@ -1,7 +1,5 @@
 //! Protocol `S2`: Exact Reduced-Support Canonical Lex-Leader Coset Tie-Breaking.
 //!
-//! Strictly implements `docs/proposals/search_protocols.md §5` and `verify/soundness_audit.md`
-//! (`Cond S2-1`, `Cond S2-2`, `Cond S2-4`):
 //! - Filters empty (`|g| == 0`) stabilizer rows (`Cond S2-1`).
 //! - Uses anchor-first coordinate ranking `pi` (`pi(j) = j` when `anchor_site == 0`;
 //!   `pi(j) = j - a` for `j >= a`, `j + (n - a)` for `j < a` when `anchor_site = a > 0`, `Cond S2-4`).

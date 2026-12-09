@@ -1,4 +1,3 @@
-//! Wave 28 `W28-4` (`w28_r2b_replay`, `out_w28_4 §A1-A2`, `#563` #3, Astra Max `#79`):
 //! Exact Eq.(1) Transferable Dual Certificate Replay (`probe_split` parent closure + monotonic
 //! `u64`-POPCNT sibling skip) and 32-entry L1-resident per-frontier-task certificate ring,
 //! supporting `denom = 1` (packing), `denom = 2` (frac2 / even_d2), and `denom = 4` (S12-D4).
@@ -8,7 +7,7 @@
 //! - Column loads `L_q` are computed over ALL `0..code.n` (including currently blocked & selected sites!).
 //! - Every emitted certificate self-verifies Eq.(1) before insertion.
 //! - The 32-entry ring is strictly per-frontier-task (`None` when `w28_r2b_replay == false`, cleared on
-//!   task entry and whenever `frame.wt < wdeg_min_depth` => exact `nodes(T) == nodes(1)`!).
+//!   task entry and whenever `frame.wt < wdeg_min_depth`).
 
 use crate::csr::CsrCode;
 use crate::state::SearchState;

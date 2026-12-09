@@ -1,7 +1,5 @@
 //! Protocol `S3`: Selective Static Tier-1 2-Generator Composite Stabilizer Augmentation.
 //!
-//! Strictly implements `docs/proposals/search_protocols.md §6.2 (Tier 1)` and
-//! `verify/soundness_audit.md` (`Cond S3-1`):
 //! - Scans overlapping stabilizer pairs `(g1, g2)` with `|g1 ∩ g2| >= 2` via `vg` inverted index.
 //! - Strictly filters `g1 ^ g2 == 0` (`Cond S3-1` — rank-deficient stabilizer trap!).
 //! - Augments `gr` / `vg` with all strictly weight-reducing 2-gen composites (`|g1 ^ g2| < max(|g1|, |g2|)`)

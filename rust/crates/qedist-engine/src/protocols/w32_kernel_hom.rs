@@ -1,13 +1,12 @@
-//! Wave 32 `W32-K1` (`+w32asymhom`, `+w32hcutw`): `0.000%`-drift `|Aut|=1` Homology & Wide-PP `HCut0` Kernels.
+//! Homology and wide-PP `HCut0` kernels (`+w32asymhom`, `+w32hcutw`).
 //!
-//! Targets `21.2%` of all `|Aut|=1` cycles on Sapphire Rapids (`astra_feedback_w30.md §3`):
-//! 1. `transposed_layer2_annihilate_limb`: `60 ns` bit-parallel transposed `u64` sweep replacing
-//!    sequential `t = 0..k_dual` scatter/reduction in `run_w13_a1_post_elim` (`6.7%` ASYM) and
-//!    `run_w13_a1_wide256` (PP giants `994/996/972`, Limb-0 short-circuit!).
+//! 1. `transposed_layer2_annihilate_limb` uses a bit-parallel `u64` sweep in place of the
+//!    sequential `t = 0..k_dual` reduction in `run_w13_a1_post_elim` and
+//!    `run_w13_a1_wide256`, with an early exit on limb 0.
 //! 2. `HomHxCache512`: `'hom_classes`-scoped `32x -> 1x` `H_X` echelon cache (strictly isolated
 //!    from `S18Scratch512` so nested `PROBE_1R` never clobbers cached pivots, and reset per
 //!    `'hom_classes` invocation so cross-node syndromes never alias!) + `1 ZMM` (`v4`) / `2xYMM` (`v3`)
-//!    vectorized `PW512` Gauss & Gray8 (`14.5%` ASYM).
+//!    vectorized `PW512` elimination and Gray-code enumeration.
 //!
 //! Strictly Dual-ISA pure (`0/0/0/0` forbidden AVX-512 on `x86_64-v3` musl; compile-time 5-feature
 //! `v4` `#[cfg]` gates; zero `_pext_u64`/`_pdep_u64`; release bounds checks on all public APIs).
@@ -25,7 +24,7 @@ pub const MAX_COLS_512: usize = 511;
 /// `60 ns` bit-parallel transposed `u64` Layer-2 annihilation check for one 64-logical limb
 /// (`1 <= limb_k <= 64`).
 ///
-/// Exact theorem (`astra_w32_pp §1`, `neon_w32 §2`, `#56` Catch #1):
+/// The transposed sweep uses the following identity:
 /// - Propagates `h_col[j]: u64` (bit `t` = logical `t` at tight site `j`) across occupied pivots
 ///   `p` in strictly ascending order, recording `alpha_col[p] = h_col[p]` (pivot-index space)
 ///   and folding `if pivot_rhs[p] != 0 { h_acc ^= m; }`.

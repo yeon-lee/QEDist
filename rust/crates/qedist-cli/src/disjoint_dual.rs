@@ -1,5 +1,4 @@
-//! `CODE-W5-AM3a`: General Matrix-Only Disjoint Dual-Logical Lower Bound Certificate
-//! & Independent Zero-Trust Verifier.
+//! Disjoint dual logical supports give a lower bound that can be checked on the input matrices.
 //!
 //! Theorem (Disjoint Dual-Logical Intersection Bound):
 //! For any CSS code `(H_X, H_Z)` with `k = n - rank(H_X) - rank(H_Z) > 0`, let the target
@@ -23,7 +22,7 @@ use qedist_core::algebra::{BitVec, F2Basis};
 use qedist_core::code::{CSSCode, Sector};
 use serde::Serialize;
 
-/// Maximum `k` for attempting `AM3a` discovery (`neon-design` `#146` overhead guardrail).
+/// Limit the cost of discovering disjoint dual logicals on codes with many logical qubits.
 const AM3A_MAX_K: usize = 256;
 /// Maximum check weight considered during partner-matching discovery (discovery is untrusted;
 /// the independent verifier always checks ALL original rows of `H_X` and `H_Z`).
@@ -114,7 +113,7 @@ pub fn opposite_sector(s: Sector) -> Sector {
     }
 }
 
-/// Independent zero-trust verifier for `DisjointDualLowerBoundCert`.
+/// Independent verifier for `DisjointDualLowerBoundCert`.
 ///
 /// Checks ALL mathematical hypotheses directly against the original CSS code matrices:
 /// 1. Digest integrity, sector duality, and exact `k = n - rank(H_X) - rank(H_Z) > 0`.
@@ -296,7 +295,7 @@ fn slices_disjoint(a: &[u32], b: &[u32]) -> bool {
     true
 }
 
-/// Matrix-only general discovery of a certified disjoint dual-logical lower bound (`CODE-W5-AM3a`).
+/// Matrix-only general discovery of a certified disjoint dual-logical lower bound.
 ///
 /// Uses unique opposite-disjoint partner Union-Find with an `O(|E|)` single-pass syndrome
 /// fast-bailout so non-matching codes exit in `< 5 ms` BEFORE allocating any `BitVec`/`F2Basis`.
@@ -494,7 +493,7 @@ pub fn discover_disjoint_dual_lower_bound(
         return None;
     }
 
-    // Step D: Build certificate and run independent zero-trust verifier.
+    // Step D: Build certificate and run independent verifier.
     let lower_bound = selected_families.iter().map(|f| f.len()).min()?;
     let min_dual_witness = selected_families
         .iter()

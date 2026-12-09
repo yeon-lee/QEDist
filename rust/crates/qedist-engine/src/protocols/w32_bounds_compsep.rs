@@ -1,11 +1,10 @@
 //! Wave 32 `W32-B4b` (`--w32-comp-sep` / `+w32compsep`):
 //! Full-Tanner Connected-Component Decomposition & Exact `Best2` Signature-Aware Lower Bound.
 //!
-//! Implements Astra-PP §4 Theorem & `@brainstorm-neon` `#56` #7b guards:
 //! 1. Builds connected components of the **FULL live Tanner graph `H|_A`** (`A = free_mask`),
 //!    including **ALL** checks with `>= 2` live sites (both satisfied AND unsatisfied bridges!).
 //!    (Empty odd check `|c ∩ A| == 0 && unsat` -> instant `Prune(Fractional)`.)
-//! 2. Fast-bails immediately when `H|_A` has only 1 component (`< 2 us`).
+//! 2. Returns early if the live Tanner graph has a single component.
 //! 3. When `H|_A` disconnects into `K >= 2` variable- and check-disjoint components `C_0..C_{K-1}`:
 //!    - Small component (`|sites_i| <= 32`, GF(2) RREF nullity `nu_i <= 12`):
 //!      solves `H|_{C_i} x_i = s_i` exactly via Gray enumeration for `Best2(C_i) = (m_i, a_i; delta_i)`:

@@ -1957,7 +1957,7 @@ mod tests {
 
     #[test]
     fn shared_s2_order_rejects_mismatched_anchor_counterexample() {
-        // #52 audit counterexample: H={{0,1,2}}, G={{1,2}}, swap 1<->2.
+        // H={{0,1,2}}, G={{1,2}}, swap 1<->2.
         // Different anchors on BsgsChain vs TranslationBank MUST be rejected.
         let rows = SectorRows::new(3, &[vec![0, 1, 2]], &[vec![1, 2]]).unwrap();
         let ord1 = S2::new(3, 1).unwrap();

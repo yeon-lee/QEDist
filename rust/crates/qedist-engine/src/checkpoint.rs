@@ -32,8 +32,7 @@ pub fn bad(message: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
-/// Zero-dependency FIPS 180-4 SHA-256 returning lowercase 64-hex-char digest for cryptographic
-/// collision-free `BindKey` manifest integrity (`sol-review` Blocker #1).
+/// Compute the FIPS 180-4 SHA-256 digest of a checkpoint manifest as lowercase hexadecimal.
 fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

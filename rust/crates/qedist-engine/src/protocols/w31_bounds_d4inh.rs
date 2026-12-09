@@ -1,7 +1,7 @@
 //! Wave 31 `W31-B3b` (`--w31-d4-inherit` / `+w31d4inh`):
 //! Exact Parent-`D4` Inheritance, `< 20 ns` Pre-`D2` Child `Top-b` Fast-Prune & Child `S18-Cut` Warm-Start.
 //!
-//! Mathematical proof (100% sound & exact `nodes(T) == nodes(1)`):
+//! Validity of the inherited bound:
 //! - At parent node `P` (at `wt_P >= state.wdeg_min_depth`, strictly after `S40a` locking),
 //!   suppose `state.d4_valid` holds with `total_P > 0`, `(!state.s12_exact_wt || code.parity.even)`,
 //!   and `(state.d4_pure_row_h || (state.u_alive_valid && (free_P & !u_alive_P) == 0))`.
@@ -19,7 +19,7 @@
 //!   `D2`/`S12-D4` total AND `n4 <= 255`, seeds `state.d4_scratch` directly with `(b0&F_C, b1&F_C, b2&F_C, T_C)`
 //!   (`d4_pure_row_h = false`, `s12_exact_wt = false`) so `S18-Cut` skips redundant initial rounds!
 //! - Zero edits to `p0.rs` or `s18_tightker.rs`; 100% pure portable Rust; cleared whenever
-//!   `wt < state.wdeg_min_depth` or on `on_root_start`/`on_task_start` for exact `nodes(T) == nodes(1)`.
+//!   `wt < state.wdeg_min_depth` or on `on_root_start`/`on_task_start`.
 
 use crate::csr::CsrCode;
 use crate::protocols::{PruneDecision, PruneReason};

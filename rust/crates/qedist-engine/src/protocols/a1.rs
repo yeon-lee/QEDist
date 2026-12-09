@@ -1,7 +1,5 @@
 //! Protocol `A1`: Orbit-Blocked Roots (`A1a`) & Dynamic Point-Stabilizer Orbital Branching (`A1b`).
 //!
-//! Strictly implements `docs/proposals/algebra_protocols.md §3` and `verify/soundness_audit.md`
-//! (`Cond A1-1`, `Cond A1-2`, `Cond A1-3`, `Cond C1`, `Cond C2`):
 //! - **`A1a` (`A1aProtocol` + `apply_a1a_orbit_order`)**:
 //!   - Blocks FULL earlier orbits `F_0(r_k) = (union_{i < k} O_i) U {r_k}` (Theorem `A1.1`),
 //!     restricted to `G_block = {g in G : g([anchor, n)) == [anchor, n)}` in LP/anchor mode (`Cond A1-3`).

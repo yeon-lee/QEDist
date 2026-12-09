@@ -1,15 +1,11 @@
 //! Wave 34 Pillar `W34-B1` (`--w34-primal-isd` / `+w34primal`):
-//! Clock-Free Deterministic Primal Witness Hunter (TRUE Gauss-Jordan `H_X`-BFS & `H_Z`-BFS RREF +
+//! Deterministic Primal Witness Hunter (TRUE Gauss-Jordan `H_X`-BFS & `H_Z`-BFS RREF +
 //! 256-Site Orbit/BFS Prefix-Window RREF + `QDistRnd` + Fast 1-Opt / Overlapping 2-Opt / Tabu-2
 //! `H_Z` Coset Descent).
 //!
-//! Strictly implements `docs/proposals/code/w34/w34_turnkey_spec.md §2 (W34-B1)` + `#98` + `#102`:
-//! - **100% clock-free control flow:** strict deterministic integer fuel counters (ZERO `Instant::now()`
-//!   in any loop or termination branch; `Instant::now()` is used solely for reporting `wall_s` on a
-//!   verified early-witness hit).
-//! - **100.000% UNSAT bit-identical invariance:** on a miss, writes ZERO `SearchState`, `SolverStats`,
-//!   frontier tasks, nogoods, or dependency counters -> UNSAT runs execute the exact unmodified B&B
-//!   traversal (`nodes(on) == nodes(off)` at `-t 1`, `-t 4`, `-t 20`, and across all shards!).
+//! - Deterministic integer fuel bounds each attempt. A wall deadline may stop the optional hunt.
+//! - On a miss, the witness hunt leaves the search state, statistics, frontier tasks,
+//!   nogoods and dependency counters unchanged, so the exclusion search starts from the same state.
 //! - **Supports BOTH whole-sector (`anchor_site == 0`) AND `AnchorStripe` (`anchor_site < n`) tasks:**
 //!   enforces `support.iter().any(|&q| q >= code.anchor_site)` whenever `code.anchor_site > 0`.
 //! - **Exact full-rank verification:** every returned witness is independently verified against
@@ -40,6 +36,10 @@ const FUEL_DESCENT_TOTAL: u32 = 400_000;
 
 const MAX_TOP_CANDS: usize = 32;
 const MAX_LOCAL_FVS: usize = 64;
+
+fn deadline_reached(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|end| Instant::now() >= end)
+}
 
 type Sig4 = [u64; 4];
 type Tag256 = [u64; 4];
@@ -435,6 +435,7 @@ fn run_prefix_window(
     touched_rows: &mut Vec<usize>,
     top_cands: &mut Vec<CandVec>,
     mut fuel: u32,
+    deadline: Option<Instant>,
 ) -> Option<Witness> {
     touched_rows.clear();
     let mut site_of_bit = [0usize; WIN_MAX_SITES];
@@ -444,6 +445,9 @@ fn run_prefix_window(
     let mut n_bits = 0usize;
 
     for &q in candidates {
+        if deadline_reached(deadline) {
+            return None;
+        }
         if n_bits >= WIN_MAX_SITES || fuel == 0 {
             break;
         }
@@ -529,6 +533,9 @@ fn run_prefix_window(
     // Test ALL pairs `g_f ^ g_h` (KEEPING `sig == 0` stabilizer singles in `fvs`!).
     let nf = fvs.len();
     for i in 0..nf {
+        if deadline_reached(deadline) {
+            return None;
+        }
         let (ti, si) = fvs[i];
         for j in (i + 1)..nf {
             if !charge(&mut fuel, 4) {
@@ -692,6 +699,7 @@ fn run_full_gj_rref(
     max_cand_wt: usize,
     top_cands: &mut Vec<CandVec>,
     mut fuel: u32,
+    deadline: Option<Instant>,
 ) -> Option<Witness> {
     let n = code.n;
     let m = code.m;
@@ -722,6 +730,9 @@ fn run_full_gj_rref(
     let mut completed_rref = true;
 
     for j in 0..n {
+        if deadline_reached(deadline) {
+            return None;
+        }
         if rank >= m {
             break;
         }
@@ -788,6 +799,9 @@ fn run_full_gj_rref(
     let mut inline_1opt_budget = 48usize;
 
     for f in 0..n {
+        if deadline_reached(deadline) {
+            return None;
+        }
         if is_piv[f] {
             continue;
         }
@@ -861,6 +875,9 @@ fn run_full_gj_rref(
     let nf = local_fvs.len();
     let mut tmp = vec![0u64; nw];
     for i in 0..nf {
+        if deadline_reached(deadline) {
+            return None;
+        }
         for j in (i + 1)..nf {
             if !charge(&mut fuel, nw as u32) {
                 return None;
@@ -901,6 +918,7 @@ fn coset_reduce_candidate(
     effective_w: usize,
     do_tabu: bool,
     fuel: &mut u32,
+    deadline: Option<Instant>,
 ) -> Option<Witness> {
     let g_cnt = code.g;
     if g_cnt == 0 || *fuel == 0 {
@@ -989,6 +1007,9 @@ fn coset_reduce_candidate(
                          fuel: &mut u32|
      -> Option<Witness> {
         loop {
+            if deadline_reached(deadline) {
+                return None;
+            }
             if *fuel == 0 {
                 return None;
             }
@@ -1028,7 +1049,7 @@ fn coset_reduce_candidate(
                 continue;
             }
 
-            // Overlapping 2-Opt (`astra_w34_lp §1`, including `ov[g2] == 0`!):
+            // Overlapping two-move improvement (including `ov[g2] == 0`):
             let mut best_pair: Option<(usize, usize)> = None;
             let mut best_pair_delta = 0i32;
             let mut g1_list: Vec<usize> = active_stabs
@@ -1139,6 +1160,9 @@ fn coset_reduce_candidate(
     if do_tabu && wt <= effective_w + 20 && *fuel > 0 {
         let mut tabu_until = vec![0u16; g_cnt];
         for step in 1u16..=24u16 {
+            if deadline_reached(deadline) {
+                return None;
+            }
             if *fuel == 0 {
                 break;
             }
@@ -1192,10 +1216,13 @@ pub fn try_w34_primal_isd(
     prob: &SectorProblem,
     cfg: &SolverConfig,
 ) -> Result<Option<SearchResult>, String> {
-    if prob.n == 0 || prob.anchor_site >= prob.n || cfg.cutoff == 0 {
+    if cfg.node_cap != u64::MAX || cfg.time_limit_secs <= 0.0 || prob.n == 0 || prob.anchor_site >= prob.n || cfg.cutoff == 0 {
         return Ok(None);
     }
     let start = Instant::now();
+    let deadline = std::time::Duration::try_from_secs_f64(cfg.time_limit_secs)
+        .ok()
+        .and_then(|budget| start.checked_add(budget));
     let isa_level = resolve_isa_level(cfg.force_isa)?;
     let code = CsrCode::from_sector_problem(prob)?;
     let effective_w = if cfg.use_parity_cutoff && code.parity.even && (cfg.cutoff & 1) != 0 {
@@ -1227,12 +1254,17 @@ pub fn try_w34_primal_isd(
             isa_level,
             completed_frontier_tasks: 1,
             total_frontier_tasks: 1,
+            checkpoint_remaining_tasks: None,
+            stop_reason: None,
             progress_pct: 100.0,
             shard_index: cfg.shard_index,
             shard_total: cfg.shard_total,
         }
     };
 
+    if deadline_reached(deadline) {
+        return Ok(None);
+    }
     let orbits = compute_generator_orbits(&code);
 
     // Stage 1: TRUE Gauss-Jordan RREF under `H_X`-BFS, `H_Z`-BFS, and Orbit-contiguous orderings!
@@ -1248,6 +1280,9 @@ pub fn try_w34_primal_isd(
         }
         // 1a. `H_X`-BFS Gauss-Jordan RREF (hits `pk_b3_1270` `w <= 44` on seed 0!)
         for &seed in &hx_seeds {
+            if deadline_reached(deadline) {
+                return Ok(None);
+            }
             let order = build_hx_bfs_prefix(&code, seed, code.n, false);
             if let Some(wit) = run_full_gj_rref(
                 &code,
@@ -1257,13 +1292,17 @@ pub fn try_w34_primal_isd(
                 max_cand_wt,
                 &mut top_cands,
                 FUEL_FULL_SEED,
+                deadline,
             ) {
-                return Ok(Some(finish_witness(wit)));
+                return Ok((!deadline_reached(deadline)).then(|| finish_witness(wit)));
             }
         }
         // 1b. `H_Z`-BFS Gauss-Jordan RREF (hits `902-42-38` `w = 40` on seed 0 -> 2-opt/Tabu `38`!)
         if code.g > 0 {
             for &seed in &hx_seeds {
+                if deadline_reached(deadline) {
+                    return Ok(None);
+                }
                 let order = build_hz_bfs_order(&code, seed, false);
                 if let Some(wit) = run_full_gj_rref(
                     &code,
@@ -1273,8 +1312,9 @@ pub fn try_w34_primal_isd(
                     max_cand_wt,
                     &mut top_cands,
                     FUEL_FULL_SEED,
+                    deadline,
                 ) {
-                    return Ok(Some(finish_witness(wit)));
+                    return Ok((!deadline_reached(deadline)).then(|| finish_witness(wit)));
                 }
             }
         }
@@ -1282,6 +1322,9 @@ pub fn try_w34_primal_isd(
         if (2..=32).contains(&orbits.len()) {
             let n_orb = orbits.len();
             for start_o in [0usize, n_orb / 2] {
+                if deadline_reached(deadline) {
+                    return Ok(None);
+                }
                 let mut orb_order = Vec::with_capacity(code.n);
                 for off in 0..n_orb {
                     orb_order.extend_from_slice(&orbits[(start_o + off) % n_orb]);
@@ -1295,8 +1338,9 @@ pub fn try_w34_primal_isd(
                         max_cand_wt,
                         &mut top_cands,
                         FUEL_FULL_SEED,
+                        deadline,
                     ) {
-                        return Ok(Some(finish_witness(wit)));
+                        return Ok((!deadline_reached(deadline)).then(|| finish_witness(wit)));
                     }
                 }
             }
@@ -1308,6 +1352,9 @@ pub fn try_w34_primal_isd(
     let mut touched_rows: Vec<usize> = Vec::with_capacity(WIN_MAX_ROWS);
 
     for wi in 0..12usize {
+        if deadline_reached(deadline) {
+            return Ok(None);
+        }
         let seed = (wi * code.n) / 12;
         let order = build_hx_bfs_prefix(&code, seed, WIN_MAX_SITES, (wi & 1) != 0);
         if let Some(wit) = run_prefix_window(
@@ -1320,14 +1367,18 @@ pub fn try_w34_primal_isd(
             &mut touched_rows,
             &mut top_cands,
             FUEL_WIN_DESC,
+            deadline,
         ) {
-            return Ok(Some(finish_witness(wit)));
+            return Ok((!deadline_reached(deadline)).then(|| finish_witness(wit)));
         }
     }
 
     if (2..=32).contains(&orbits.len()) {
         let n_orb = orbits.len();
         for wi in 0..12usize {
+            if deadline_reached(deadline) {
+                return Ok(None);
+            }
             let mut win_order = Vec::with_capacity(WIN_MAX_SITES);
             if wi < 8 {
                 let o0 = (wi * n_orb) / 8;
@@ -1368,12 +1419,16 @@ pub fn try_w34_primal_isd(
                 &mut touched_rows,
                 &mut top_cands,
                 FUEL_WIN_DESC,
+                deadline,
             ) {
-                return Ok(Some(finish_witness(wit)));
+                return Ok((!deadline_reached(deadline)).then(|| finish_witness(wit)));
             }
         }
     } else {
         for wi in 0..12usize {
+            if deadline_reached(deadline) {
+                return Ok(None);
+            }
             let seed = ((wi * 2 + 1) * code.n) / 24;
             let order = build_hx_bfs_prefix(&code, seed, WIN_MAX_SITES, (wi & 1) == 0);
             if let Some(wit) = run_prefix_window(
@@ -1386,8 +1441,9 @@ pub fn try_w34_primal_isd(
                 &mut touched_rows,
                 &mut top_cands,
                 FUEL_WIN_DESC,
+                deadline,
             ) {
-                return Ok(Some(finish_witness(wit)));
+                return Ok((!deadline_reached(deadline)).then(|| finish_witness(wit)));
             }
         }
     }
@@ -1397,6 +1453,9 @@ pub fn try_w34_primal_isd(
         let mut perm: Vec<(u64, usize)> = Vec::with_capacity(code.n);
         let mut col_order = Vec::with_capacity(code.n);
         for s in 0..6u64 {
+            if deadline_reached(deadline) {
+                return Ok(None);
+            }
             perm.clear();
             let base = 0x517C_C1B7_2722_0A95u64.wrapping_mul(s + 1);
             for q in 0..code.n {
@@ -1413,8 +1472,9 @@ pub fn try_w34_primal_isd(
                 max_cand_wt,
                 &mut top_cands,
                 FUEL_QDISTRND_SEED,
+                deadline,
             ) {
-                return Ok(Some(finish_witness(wit)));
+                return Ok((!deadline_reached(deadline)).then(|| finish_witness(wit)));
             }
         }
     }
@@ -1430,6 +1490,9 @@ pub fn try_w34_primal_isd(
     let mut extra_pairs: Vec<CandVec> = Vec::new();
     let mut tmp = vec![0u64; nw];
     for i in 0..np {
+        if deadline_reached(deadline) {
+            return Ok(None);
+        }
         for j in (i + 1)..np {
             let sg = xor_sig(top_cands[i].sig, top_cands[j].sig);
             if sig_info.has_fast_sig && sig_is_zero(sg) {
@@ -1447,7 +1510,7 @@ pub fn try_w34_primal_isd(
             if sig_info.words_nontrivial(&code, &tmp, sg) {
                 if wt <= effective_w {
                     if let Some(wit) = verify_candidate_witness(&code, &tmp, effective_w) {
-                        return Ok(Some(finish_witness(wit)));
+                        return Ok((!deadline_reached(deadline)).then(|| finish_witness(wit)));
                     }
                 }
                 extra_pairs.push(CandVec {
@@ -1466,6 +1529,9 @@ pub fn try_w34_primal_isd(
     let mut descent_fuel = FUEL_DESCENT_TOTAL;
     let n_desc = top_cands.len().min(16);
     for ci in 0..n_desc {
+        if deadline_reached(deadline) {
+            return Ok(None);
+        }
         if descent_fuel == 0 {
             break;
         }
@@ -1476,8 +1542,9 @@ pub fn try_w34_primal_isd(
             effective_w,
             ci < 12,
             &mut descent_fuel,
+            deadline,
         ) {
-            return Ok(Some(finish_witness(wit)));
+            return Ok((!deadline_reached(deadline)).then(|| finish_witness(wit)));
         }
     }
 
@@ -1492,7 +1559,7 @@ mod tests {
 
     #[test]
     fn primal_overlapping_2opt_escapes_1opt_local_minimum() {
-        // Exact `astra_w34_lp §1` oracle:
+        // Exact oracle for the two-move coset improvement:
         // `H = 0`, stabilizers `{0, 2, 3}` and `{1, 2, 3}`, codeword `c = {0, 1, 4}` (wt = 3).
         let prob = SectorProblem {
             label: "w34_primal_2opt".to_string(),
@@ -1512,7 +1579,7 @@ mod tests {
         let code = CsrCode::from_sector_problem(&prob).unwrap();
         let mut words = vec![(1u64 << 0) | (1u64 << 1) | (1u64 << 4)];
         let mut fuel = 10_000u32;
-        let wit = coset_reduce_candidate(&code, &mut words, 1, false, &mut fuel)
+        let wit = coset_reduce_candidate(&code, &mut words, 1, false, &mut fuel, None)
             .expect("overlapping 2-opt must reduce {0,1,4} -> {4} (wt=1)!");
         assert_eq!(wit.weight, 1);
         assert_eq!(wit.support, vec![4]);

@@ -1625,8 +1625,8 @@ impl PrepCache {
         Self::load_owned_with_max_bytes(path, expected_fp, full_checksum, PREP_OSG_COMPACT_MAX_BYTES)
     }
 
-    /// Safely load `code_prep.bin` from an opened fd enforcing `min(max_bytes, PREP_OSG_COMPACT_MAX_BYTES)`
-    /// directly on the opened `File` descriptor (eliminates path-level `fs::metadata` TOCTOU, `#86`).
+    /// Enforce `max_bytes` on the open file that supplies the data, so replacing the
+    /// path between the size check and the read cannot bypass the limit.
     pub fn load_owned_with_max_bytes(
         path: &Path,
         expected_fp: &CodeFingerprint,

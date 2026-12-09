@@ -1,9 +1,6 @@
 //! Wave 34 Pillar `W34-B4b` (`--w34-lowk-cut` / `+w34lowk`):
 //! Priced Disjoint Dual-Coset Representative Packing for Low-`k` Codes (`1 <= dual_k <= 18`)!
 //!
-//! Strictly implements `docs/proposals/code/w34/w34_turnkey_spec.md §2 (W34-B4 #2)` & `astra_w34_lp §3`:
-//! - Targets `684-4-63` (`k = 4`, `102.65h`), `open_684` (`k = 12`, `129.6h`), `684-14-54` (`k = 14`),
-//!   `406/558/620` (`k = 8, 12, 14`), `640` (`k = 16`), `bb_2880` (`k = 12`)!
 //! - Precomputes ONCE per `W6Protocol::new` up to `MAX_REPS = 16` **globally pairwise-disjoint**
 //!   sparse representatives `L_{u,j} = u^T D ^ a_j^T H_X` per dual direction `u` by solving the
 //!   exact GF(2) disjointness system `H_{:, T}^T a = (u^T D)|_T` (with zero-`T` greedy sparsification!).

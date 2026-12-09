@@ -183,7 +183,7 @@ pub struct W35BoundsConfig {
     pub enable_spd60: bool,
     pub spd60_params: spd60::Spd60Params,
     /// Wave-10.2 (`#174` §3 / `#186`): enable Stage-2 certified Box-Constrained Cutting-Plane
-    /// Dual Simplex (`C19-BF-DSIMPLEX + NEON-C19-RC-CASCADE`, default `false`, opt-in `+w35boxdual`).
+    /// Dual Simplex (`C19-BF-DSIMPLEX + reduced-cost cascade`, default `false`, opt-in `+w35boxdual`).
     pub enable_box_dual: bool,
     pub box_dual_max_rounds: usize,
     pub box_dual_max_pivots: usize,
@@ -192,19 +192,18 @@ pub struct W35BoundsConfig {
     /// Wave-12 `#276` top-ply gate: maximum prefix weight `wt` allowed to invoke online `BoxDual` LP (default `4`).
     pub box_dual_max_wt: usize,
     pub box_dual_max_live: usize,
-    /// Wave-10.2b Pillar A (`#209`/`#210`): enable Stage-1 `NEON19` `Q=60` Coker Engine
-    /// (`EXACT-D` + `PEEL-1/2` + gap-gated `S3` + `HighNull-FiberDual` + tight-gap `NEON19-MB`).
+    /// Enable the stage-1 `Q=60` cokernel bound
+    /// (exact, peeling and fiber tests with a separate reduced-cost pass at small gap).
     pub enable_coker60: bool,
     pub coker60_params: coker60::Coker60Params,
-    /// Wave-10.2b Pillar B (`#209`/`#210`): enable Stage-2 `NEON-C19-RC-WRREF` + `NEON19-5` `Q=1024`
-    /// Bridge + `NEON-C19-RC-BRANCH` on `BoxDual` survivors (requires `enable_box_dual`).
+    /// Enable stage-2 reduced-cost RREF, the `Q=1024` deficit-cokernel
+    /// bridge and the branch hint on `BoxDual` survivors (requires `enable_box_dual`).
     pub enable_rc_cascade: bool,
     pub q1024_bridge_params: rc_cascade::Q1024BridgeParams,
     /// Wave-12B Lever #1 (`W35BD512`, `#282`): enable `< 1 us` offline-mined 512-lane dual bank
     /// whenever `code_prep.bin` carries a certified `DualCokerBank` v2 section (0-cost no-op if absent!).
     pub enable_box_dual512: bool,
-    /// Wave-12C Lever #2 (`NEON-W12-ORBIT-PARITY`, `W35ORB01`, `#298`): enable `< 0.2–1.5 us`
-    /// `G`-equivariant multi-tier orbit-parity dual bound (default `false`, opt-in `+w35orbitparity`).
+    /// Enable the group-equivariant orbit-parity dual bound (`+w35orbitparity`).
     pub enable_orbit_parity: bool,
     /// Wave 36 `[CODE-W3A-1]`: resolved ISA level for `--force-isa`-pure SIMD popcnt inside bounds.
     pub isa_level: crate::simd::IsaLevel,
@@ -658,7 +657,7 @@ pub struct W35BoundsScratch {
     pub rc_cascade_scratch: Option<Box<rc_cascade::RcCascadeScratch>>,
     pub box_dual512_scratch: box_dual512::BoxDual512Scratch,
     pub orbit_parity_scratch: orbit_parity::OrbitParityScratch,
-    /// Reusable bitboard for `NEON-W12-SMIN-LOCK` global site mask (`0` steady-state allocs).
+    /// Reusable bitboard for the global minimum-slack site locks.
     pub smin_lock_mask: Vec<u64>,
     /// Last `Q=12` gap captured by `pre_s18` `CleanStrip`, consumed once by `post_s18` (`A6.1`).
     pub last_pre_s18_cs_gap12: Option<i64>,
@@ -667,7 +666,7 @@ pub struct W35BoundsScratch {
     pub rc_d_pos: Vec<i128>,
     pub rc_r_neg: Vec<i128>,
     pub rc_branch_glob_to_u: Vec<i32>,
-    /// Wave-10.2b `NEON-C19-RC-BRANCH` (`§2.4`) export for `p0.rs` (cleared on every `pre_s18`/`post_s18` call!).
+    /// Reduced-cost branch hint for `p0.rs`, cleared at each pre- or post-`S18` call.
     pub last_rc_branch_row: Option<usize>,
     pub last_rc_branch_sites: Vec<u32>,
     /// Wave-11 `G7` (`#243` Zero-Collision Contract): certified `rc_forced` (`x_j = 1`) sites exported
@@ -1104,7 +1103,7 @@ impl W35BoundsContext {
         self.cleanstrip = Some(cat);
     }
 
-    /// Wave-12C (`NEON-W12-ORBIT-PARITY`, `#298`): Initialize the certified `OrbitParityBank`
+    /// Initialize the certified `OrbitParityBank`
     /// for `(css_side, cleanstrip_sector)` AFTER `init_cleanstrip` has run.
     /// Loads from `PrepCache` (`< 2 ms`) if present, else runs the `< 0.5s` deterministic online miner
     /// so `+w35orbitparity` works BOTH with and without `code_prep.bin`!
@@ -1689,8 +1688,8 @@ pub fn probe_w35_bounds_pre_s18(
         return PruneDecision::Prune(PruneReason::Fractional);
     }
 
-    // 0a. Wave-12C Lever #2 (`NEON-W12-ORBIT-PARITY`, Phase 1: `~150–400 ns`, BEFORE `populate_snapshot`!):
-    // Strictly checks active `sector_id` match + `#295` Guards #1–#2 (`bank_identity` reset & disjointness).
+    // Check orbit parity before populating the snapshot.
+    // Check the active sector, the bank identity and orbit disjointness.
     let mut want_orbit_p2 = false;
     if cfg.enable_orbit_parity && eff_b > 0 {
         if let Some(ref orb) = ctx.orbit_parity {
@@ -2161,9 +2160,9 @@ pub fn probe_w35_bounds_pre_s18(
         }
     }
 
-    // 3a. Wave-10 Pillar 10B (`NEON19-4`): Native `Q=60` `M1(1b)` + Transactional Multi-Hop Deep-SPD
-    // + `F2-HyperMoat(q_scale = 60)`, seeded losslessly from `15*D4` or `30*D2` (breaking the
-    // `95–98%` `d4_valid == false` wall!) with strict `60 - c60[v] > gap60` `u_alive` locks and
+    // Run the `Q=60` one-blocker and multi-hop price updates together
+    // with `F2-HyperMoat`, seeded from `15*D4` or `30*D2`. Lock sites when
+    // `60 - c60[v] > gap60`, then apply
     // lossless `quantize_q60_to_q12_exact` handoff directly into `CleanStrip-Dual v2`!
     let mut spd60_seed_tot: Option<i32> = None;
     if want_spd60 {
@@ -2269,8 +2268,8 @@ pub fn probe_w35_bounds_pre_s18(
                 } else {
                     total_60
                 };
-                // Stage 3b (Wave-10.2b Pillar A, `#209`/`#210`): `NEON19` `Q=60` Coker Engine
-                // (`EXACT-D` + `PEEL-1/2` + gap-gated `S3` + `HighNull-FiberDual` + tight-gap `NEON19-MB`)!
+                // Run the `Q=60` cokernel tests,
+                // including the separate price refinement when the gap allows it.
                 if cfg.enable_coker60 {
                     if sc.coker60_scratch.is_none() {
                         sc.coker60_scratch = Some(Box::new(coker60::Coker60Scratch::default()));
@@ -2897,7 +2896,7 @@ pub fn probe_w35_bounds_pre_s18(
                         state.hom_dep_events = state.hom_dep_events.saturating_add(1);
                         state.prefix_dep_events = state.prefix_dep_events.saturating_add(1);
                         // STRICT ISOLATION: clear `d4_rc0_tight`, never touch `d4_scratch` or `d4_pure_row_h`!
-                        // `#152` Blocker #1: guard `state.u_alive` writeback on `exact_wt_ok` (matching
+                        // Guard `state.u_alive` writeback on `exact_wt_ok` (matching
                         // HyperMoat:1482) AND strictly intersect prior `state.u_alive` so it can NEVER widen!
                         state.d4_rc0_tight = false;
                         if exact_wt_ok && state.u_alive.len() >= nw {
@@ -3857,7 +3856,7 @@ pub fn probe_w35_bounds_post_s18(
                     }
 
                     // Stage-3 zero-LP handoff to `RC-WRREF` + `h_row` `Q=1024` Bridge (`#281` Guard #4:
-                    // strictly gated on `rc_forced_len == 0` per `Cond NEON-C19-VER-1`!).
+                    // run only when `rc_forced_len == 0`).
                     if cfg.enable_rc_cascade
                         && rc_forced_len == 0
                         && gap_q <= 2 * i32::from(bd512.q_scale)
@@ -4055,7 +4054,7 @@ pub fn probe_w35_bounds_post_s18(
                                 sc.stats_q1024_bridge_calls =
                                     sc.stats_q1024_bridge_calls.saturating_add(1);
                                 if let rc_cascade::Q1024BridgeOutcome::Pruned { .. } =
-                                    rc_cascade::run_neon19_q1024_bridge(
+                                    rc_cascade::run_q1024_bridge(
                                         code,
                                         &ctx.coker_row_hashes,
                                         &sc.live,
@@ -4092,7 +4091,7 @@ pub fn probe_w35_bounds_post_s18(
         }
     }
 
-    // 0b. Wave-12 `Coker60-Turbo` (`Spd60 M1/Fast + Coker60 h_row + NEON-W12-SMIN-LOCK`):
+    // Update the `Q=60` prices, row lower bound and minimum-slack site locks.
     // Track per-node `ran_spd60_gap60` (`#270` Guard #1) so `Q=60 -> RC-WRREF` never reads stale `spd60_load`!
     let mut ran_spd60_gap60: Option<i64> = None;
     if want_spd60_post && live_cnt > 0 {
@@ -4326,8 +4325,8 @@ pub fn probe_w35_bounds_post_s18(
                     if let Some(ref mut ck_sc) = sc.coker60_scratch {
                         coker_ran = true;
                         sc.stats_coker60_calls = sc.stats_coker60_calls.saturating_add(1);
-                        // `#279`/`#280` NEON19 A/B wiring: `+w35coker60` alone runs `NEON19-fast` (`M1` + `MB=off`);
-                        // pairing `+w35spd60+w35coker60` activates `NEON19-deep` (`Deep-SPD` + tight `gap60<=60` `NEON19-MB`)!
+                        // `+w35coker60` alone uses `M1` without the separate price pass.
+                        // Adding `+w35spd60` enables deep SPD and the separate pass when `gap60 <= 60`.
                         let mut ck_params_eff = cfg.coker60_params;
                         if cfg.enable_spd60 {
                             ck_params_eff.enable_mb_tight = true;
@@ -4382,7 +4381,7 @@ pub fn probe_w35_bounds_post_s18(
                     gap4 = gap4_from_60;
                 }
 
-                // Post-`Coker60` `Q=60` RC0-locks + `NEON-W12-SMIN-LOCK` + `#242` #5 throttle (`§A6.4`):
+                // Post-`Coker60` `Q=60` RC0-locks + minimum-slack locking + `#242` #5 throttle (`§A6.4`):
                 let has_smin_locks = if coker_ran {
                     if let Some(ref ck_sc) = sc.coker60_scratch {
                         if !ck_sc.smin_locked_glob.is_empty() {
@@ -4588,7 +4587,7 @@ pub fn probe_w35_bounds_post_s18(
     }
     let want_box_dual = cfg.enable_box_dual && bd_cs_ok && bd_top_ply_ok && gap4 <= bd_gap_lim;
 
-    // 0c. Wave-12 `NEON-W12-2`: Direct Zero-LP `Q=60 -> run_rc_wrref_q(..., 60)` (`§A6.6`, `#270` #1 & #5):
+    // Use `run_rc_wrref_q(..., 60)` directly with the `Q=60` prices.
     // Fires strictly when `!want_box_dual`, `enable_coker60`, `enable_rc_cascade`, `0 <= gap60 < 60`,
     // and per-node `ran_spd60_gap60` is fresh with all live `spd60_load` validated in `0..=60`!
     if cfg.enable_rc_cascade
@@ -5073,7 +5072,7 @@ pub fn probe_w35_bounds_post_s18(
 
                 // Wave-11 `G7` (`#243` Zero-Collision Contract): export deduplicated certified `rc_forced`
                 // (`x_j = 1`) sites onto `sc.last_rc_forced_{ones,hom,pdep}` for immediate trail restart
-                // in `p0.rs` (skipping `RC-WRREF`/`Q=1024`/`RC-BRANCH` per `Cond NEON-C19-VER-1`!).
+                // in `p0.rs`, skipping the RREF, bridge and branch-hint stages).
                 if rc_forced_len > 0
                     && export_box_dual_rc_forced(
                         ctx.n,
@@ -5093,7 +5092,7 @@ pub fn probe_w35_bounds_post_s18(
                     return PruneDecision::Continue;
                 }
 
-                // Wave-10.2b Pillar B (`#209`/`#210` Guard #3 + `Cond NEON-C19-VER-1`):
+                // Run the reduced-cost cascade only if the previous stage forced no site.
                 // Strictly ONLY when `rc_forced_len == 0` (fresh `(gap_q, r_q)`)!
                 if cfg.enable_rc_cascade && rc_forced_len == 0 && live_cnt > 0 {
                     let gap_q_opt = i128::from(box_dual::BOX_Q_SCALE)
@@ -5309,7 +5308,7 @@ pub fn probe_w35_bounds_post_s18(
                                     }
                                 }
 
-                                // B2: `NEON19-5` Universal `Q=1024` Bridge (`wrref_f1_count == 0` ONLY, `#210` #3!).
+                                // The `Q=1024` bridge requires `wrref_f1_count == 0`.
                                 if wrref_f1_count == 0
                                     && gap_q <= cfg.q1024_bridge_params.max_gap_q
                                     && !sc.rc_u_glob.is_empty()
@@ -5335,7 +5334,7 @@ pub fn probe_w35_bounds_post_s18(
                                         sc.stats_q1024_bridge_calls =
                                             sc.stats_q1024_bridge_calls.saturating_add(1);
                                         if let rc_cascade::Q1024BridgeOutcome::Pruned { .. } =
-                                            rc_cascade::run_neon19_q1024_bridge(
+                                            rc_cascade::run_q1024_bridge(
                                                 code,
                                                 &ctx.coker_row_hashes,
                                                 &sc.live,
@@ -5367,7 +5366,7 @@ pub fn probe_w35_bounds_post_s18(
                                 }
                             }
 
-                            // B3: `NEON-C19-RC-BRANCH` export (`§2.4`, strictly when `!stop_after_prepare`).
+                            // Export the reduced-cost branch hint only when `!stop_after_prepare`.
                             if !state.stop_after_prepare && !sc.rc_u_glob.is_empty() {
                                 sc.last_rc_branch_row = rc_cascade::select_rc_branch_hint(
                                     code,
@@ -6081,7 +6080,7 @@ mod tests {
         assert!(sec6.header().rows3 > 0, "CompactExact3 must populate rows3 > 0");
         assert_eq!(sec6.header().rows4, 0);
 
-        // 2. Verify `W7-A` stripe guard counterexample (`audit_w7_unlocks.md:19`):
+        // 2. A stripe guard with one surviving witness:
         // n = 4, H rows {0,1,2} & {0,1,3}, S = <{0,2,3}>, shift/swap symmetry exchanging 2<->3.
         // Anchor at 1, forbid site 0 (F = {0}): sole witness in stripe is {1,2,3}.
         // With F = {0}, strict Prefix-Dom on A={2,3} MUST NOT prune via q={0} (escaped stripe)!
@@ -6293,7 +6292,7 @@ mod tests {
         assert!(!state_ovf.d4_rc0_tight);
         assert!(sc.stats().cleanstrip_calls >= 3);
 
-        // `#152` Blocker #1 regression test: under `s12_exact_wt = true` on a non-even-parity code
+        // With `s12_exact_wt = true` on a non-even-parity code
         // (or simulated `!exact_wt_ok`), CleanStrip `Locks` MUST NEVER widen a preexisting `state.u_alive`!
         let mut code_odd = code.clone();
         code_odd.parity.even = false;

@@ -1,16 +1,14 @@
 //! Protocol `A6`: Exact Quantum CSS Brouwer–Zimmermann & Gray-Code Hybrid Solver.
 //!
-//! Strictly obeys `verify/soundness_audit.md` Conditions `A6-1` and `A6-2`:
-//! - Arbitrary-`k` multi-word `BitVec` logical signature `M^{(i)} = G^{(i)} L_X^T`
-//!   (NEVER truncates to `u64` when `k > 64`!), with explicit `rank(M^{(i)}) == k` assertion!
-//! - Clean handling of `k == 0`, `K == 0`, and `W_eff == 0`.
-//! - Exact Zimmermann overlapping information-set DP lower bound (Theorem `A6.1`).
-//! - Hardware co-design (`#46`):
-//!   - Flat contiguous `gen_flat` / `sig_flat` ordered `[active_rows..., zero_rows...]` (zero pointer chase).
-//!   - Zero-write hot leaf loop: tests `sig_differs` BEFORE loading `cur_z`, computes
-//!     `sum_j (cur_z[j] ^ row[j]).count_ones()` purely in registers with early `wt > effective_w` abort!
-//!   - Runtime-dispatched `AVX-512 VPOPCNTDQ` (`_mm512_popcnt_epi64(_mm512_xor_si512)`), `AVX2`, `POPCNT`, `Scalar`.
-//!   - Lock-free multicore parallelization over `i0 in 0..n_active` with `AtomicBool` instant witness abort!
+//! Logical signatures retain all `k` bits of `G^{(i)} L_X^T`, including when `k > 64`.
+//! The solver checks that the signature matrix has rank `k` and handles `k == 0`, `K == 0`,
+//! and `W_eff == 0` separately. A dynamic program over overlapping information sets gives
+//! the Zimmermann lower bound.
+//!
+//! Generator rows and signatures are stored contiguously, with active rows first.
+//! The leaf loop checks the signature before reading the word and stops counting
+//! once the weight exceeds the cutoff. The population-count kernel is selected at
+//! runtime. Workers partition the active rows and share a witness-found flag.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -577,6 +575,25 @@ fn verify_sector_witness(prob: &SectorProblem, stab_basis: &F2Basis, sup: &[usiz
     prob.checks.iter().all(|row| !row.dot_parity(&bv)) && stab_basis.is_nontrivial(&bv)
 }
 
+/// A verified witness or a reached deadline stops the remaining enumeration.
+struct EnumerationStop {
+    deadline: Option<Instant>,
+    stopped: AtomicBool,
+}
+
+impl EnumerationStop {
+    fn should_stop(&self) -> bool {
+        if self.stopped.load(Ordering::Acquire) {
+            return true;
+        }
+        if self.deadline.is_some_and(|limit| Instant::now() >= limit) {
+            self.stopped.store(true, Ordering::Release);
+            return true;
+        }
+        false
+    }
+}
+
 /// Fast-path 1: Full Gray-code enumeration of all `2^K - 1` nonzero codewords in `ker(H_X)`.
 #[inline(always)]
 fn run_full_gray_inner(
@@ -584,6 +601,7 @@ fn run_full_gray_inner(
     stab_basis: &F2Basis,
     blk: &InfoBlock,
     effective_w: usize,
+    stop: &EnumerationStop,
     eval_count: &mut u64,
 ) -> Option<Witness> {
     let mut cur_z = vec![0u64; blk.n_words];
@@ -592,6 +610,9 @@ fn run_full_gray_inner(
     let mut prev_gray = 0u64;
 
     for step in 1..total {
+        if (step - 1) & 255 == 0 && stop.should_stop() {
+            return None;
+        }
         let gray = step ^ (step >> 1);
         let bit = (gray ^ prev_gray).trailing_zeros() as usize;
         prev_gray = gray;
@@ -620,6 +641,7 @@ fn run_full_gray(
     stab_basis: &F2Basis,
     blk: &InfoBlock,
     effective_w: usize,
+    stop: &EnumerationStop,
     eval_count: &mut u64,
     isa: IsaLevel,
 ) -> Option<Witness> {
@@ -632,9 +654,10 @@ fn run_full_gray(
             stab_basis: &F2Basis,
             blk: &InfoBlock,
             effective_w: usize,
+            stop: &EnumerationStop,
             eval_count: &mut u64,
         ) -> Option<Witness> {
-            run_full_gray_inner(prob, stab_basis, blk, effective_w, eval_count)
+            run_full_gray_inner(prob, stab_basis, blk, effective_w, stop, eval_count)
         }
         #[target_feature(enable = "avx2,bmi1,popcnt")]
         unsafe fn gray_avx2(
@@ -642,9 +665,10 @@ fn run_full_gray(
             stab_basis: &F2Basis,
             blk: &InfoBlock,
             effective_w: usize,
+            stop: &EnumerationStop,
             eval_count: &mut u64,
         ) -> Option<Witness> {
-            run_full_gray_inner(prob, stab_basis, blk, effective_w, eval_count)
+            run_full_gray_inner(prob, stab_basis, blk, effective_w, stop, eval_count)
         }
         #[target_feature(enable = "popcnt")]
         unsafe fn gray_popcnt(
@@ -652,30 +676,31 @@ fn run_full_gray(
             stab_basis: &F2Basis,
             blk: &InfoBlock,
             effective_w: usize,
+            stop: &EnumerationStop,
             eval_count: &mut u64,
         ) -> Option<Witness> {
-            run_full_gray_inner(prob, stab_basis, blk, effective_w, eval_count)
+            run_full_gray_inner(prob, stab_basis, blk, effective_w, stop, eval_count)
         }
         match isa {
             #[cfg(not(feature = "strict_v3"))]
             IsaLevel::Avx512Vpopcntdq => {
-                return unsafe { gray_avx512(prob, stab_basis, blk, effective_w, eval_count) };
+                return unsafe { gray_avx512(prob, stab_basis, blk, effective_w, stop, eval_count) };
             }
             #[cfg(feature = "strict_v3")]
             IsaLevel::Avx512Vpopcntdq => {
-                return unsafe { gray_avx2(prob, stab_basis, blk, effective_w, eval_count) };
+                return unsafe { gray_avx2(prob, stab_basis, blk, effective_w, stop, eval_count) };
             }
             IsaLevel::Avx2 => {
-                return unsafe { gray_avx2(prob, stab_basis, blk, effective_w, eval_count) };
+                return unsafe { gray_avx2(prob, stab_basis, blk, effective_w, stop, eval_count) };
             }
             IsaLevel::PopcntBmi2 | IsaLevel::Popcnt => {
-                return unsafe { gray_popcnt(prob, stab_basis, blk, effective_w, eval_count) };
+                return unsafe { gray_popcnt(prob, stab_basis, blk, effective_w, stop, eval_count) };
             }
             IsaLevel::Scalar => {}
         }
     }
     let _ = isa;
-    run_full_gray_inner(prob, stab_basis, blk, effective_w, eval_count)
+    run_full_gray_inner(prob, stab_basis, blk, effective_w, stop, eval_count)
 }
 
 /// Zero-write iterative combination sweep for fixed first active row `i0` at weight `w >= 2`.
@@ -690,7 +715,7 @@ fn enumerate_from_i0_inner<const USE_AVX512: bool>(
     effective_w: usize,
     cur_z: &mut [u64],
     cur_sig: &mut [u64],
-    stop: &AtomicBool,
+    stop: &EnumerationStop,
     eval_count: &mut u64,
 ) -> Option<Witness> {
     let total_rows = blk.k_dim;
@@ -700,6 +725,9 @@ fn enumerate_from_i0_inner<const USE_AVX512: bool>(
     if w == 2 {
         // Ultra-hot w == 2 direct leaf sweep (zero stack overhead!).
         for i1 in (i0 + 1)..total_rows {
+            if *eval_count & 255 == 0 && stop.should_stop() {
+                return None;
+            }
             *eval_count += 1;
             if sig_differs(cur_sig, blk.sig_row(i1)) {
                 let wt_opt = if USE_AVX512 {
@@ -734,7 +762,6 @@ fn enumerate_from_i0_inner<const USE_AVX512: bool>(
     let mut pushed = [false; 64];
     let mut depth = 1usize;
     next_i[1] = i0 + 1;
-    let mut stop_tick = 0u32;
 
     loop {
         if pushed[depth] {
@@ -747,12 +774,11 @@ fn enumerate_from_i0_inner<const USE_AVX512: bool>(
         let max_i = total_rows - rem + 1;
 
         if depth == w - 1 {
-            stop_tick = stop_tick.wrapping_add(1);
-            if (stop_tick & 255) == 0 && stop.load(Ordering::Relaxed) {
-                return None;
-            }
             let start = next_i[depth];
             for i in start..max_i {
+                if *eval_count & 255 == 0 && stop.should_stop() {
+                    return None;
+                }
                 *eval_count += 1;
                 if sig_differs(cur_sig, blk.sig_row(i)) {
                     let wt_opt = if USE_AVX512 {
@@ -815,7 +841,7 @@ fn enumerate_from_i0(
     effective_w: usize,
     cur_z: &mut [u64],
     cur_sig: &mut [u64],
-    stop: &AtomicBool,
+    stop: &EnumerationStop,
     eval_count: &mut u64,
     isa: IsaLevel,
 ) -> Option<Witness> {
@@ -833,7 +859,7 @@ fn enumerate_from_i0(
             effective_w: usize,
             cur_z: &mut [u64],
             cur_sig: &mut [u64],
-            stop: &AtomicBool,
+            stop: &EnumerationStop,
             eval_count: &mut u64,
         ) -> Option<Witness> {
             enumerate_from_i0_inner::<true>(
@@ -860,7 +886,7 @@ fn enumerate_from_i0(
             effective_w: usize,
             cur_z: &mut [u64],
             cur_sig: &mut [u64],
-            stop: &AtomicBool,
+            stop: &EnumerationStop,
             eval_count: &mut u64,
         ) -> Option<Witness> {
             enumerate_from_i0_inner::<false>(
@@ -887,7 +913,7 @@ fn enumerate_from_i0(
             effective_w: usize,
             cur_z: &mut [u64],
             cur_sig: &mut [u64],
-            stop: &AtomicBool,
+            stop: &EnumerationStop,
             eval_count: &mut u64,
         ) -> Option<Witness> {
             enumerate_from_i0_inner::<false>(
@@ -998,6 +1024,7 @@ fn enumerate_block_weight(
     w: usize,
     effective_w: usize,
     threads: usize,
+    stop: &EnumerationStop,
     eval_count: &mut u64,
     isa: IsaLevel,
 ) -> Option<Witness> {
@@ -1006,6 +1033,9 @@ fn enumerate_block_weight(
     }
     if w == 1 {
         for i in 0..blk.n_active {
+            if *eval_count & 255 == 0 && stop.should_stop() {
+                return None;
+            }
             *eval_count += 1;
             let row = blk.gen_row(i);
             let wt = popcnt_slice_inline(row);
@@ -1023,7 +1053,6 @@ fn enumerate_block_weight(
     }
 
     let max_i0 = blk.n_active.min(blk.k_dim - w + 1);
-    let stop = AtomicBool::new(false);
 
     // Single-thread fast path (or tiny loop where spawning threads isn't worthwhile).
     let est_work = binom_sat(blk.k_dim, w).saturating_sub(binom_sat(blk.n_zero, w));
@@ -1031,6 +1060,9 @@ fn enumerate_block_weight(
         let mut cur_z = vec![0u64; blk.n_words];
         let mut cur_sig = vec![0u64; blk.sig_words];
         for i0 in 0..max_i0 {
+            if stop.should_stop() {
+                break;
+            }
             if let Some(wit) = enumerate_from_i0(
                 prob,
                 stab_basis,
@@ -1040,7 +1072,7 @@ fn enumerate_block_weight(
                 effective_w,
                 &mut cur_z,
                 &mut cur_sig,
-                &stop,
+                stop,
                 eval_count,
                 isa,
             ) {
@@ -1059,7 +1091,6 @@ fn enumerate_block_weight(
     std::thread::scope(|scope| {
         for _ in 0..num_workers {
             let next_i0 = &next_i0;
-            let stop = &stop;
             let total_evals = &total_evals;
             let found = &found;
             scope.spawn(move || {
@@ -1067,7 +1098,7 @@ fn enumerate_block_weight(
                 let mut cur_sig = vec![0u64; blk.sig_words];
                 let mut local_evals = 0u64;
                 loop {
-                    if stop.load(Ordering::Acquire) {
+                    if stop.should_stop() {
                         break;
                     }
                     let i0 = next_i0.fetch_add(1, Ordering::Relaxed);
@@ -1091,7 +1122,7 @@ fn enumerate_block_weight(
                         if g.as_ref().map_or(true, |prev| wit.weight < prev.weight) {
                             *g = Some(wit);
                         }
-                        stop.store(true, Ordering::Release);
+                        stop.stopped.store(true, Ordering::Release);
                         break;
                     }
                 }
@@ -1155,6 +1186,24 @@ pub fn try_solve_bz_with_isa_and_shard(
     shard: Option<(usize, usize)>,
     w27_p3e: bool,
 ) -> Result<Option<SearchResult>, String> {
+    try_solve_bz_until(
+        prob, cutoff, use_parity_cutoff, threads, max_evals, force_isa, shard, w27_p3e, None,
+    )
+}
+
+/// Exact algebraic fast path with a cooperative wall-clock deadline.
+#[allow(clippy::too_many_arguments)]
+pub fn try_solve_bz_until(
+    prob: &SectorProblem,
+    cutoff: usize,
+    use_parity_cutoff: bool,
+    threads: usize,
+    max_evals: u64,
+    force_isa: Option<IsaLevel>,
+    shard: Option<(usize, usize)>,
+    w27_p3e: bool,
+    deadline: Option<Instant>,
+) -> Result<Option<SearchResult>, String> {
     let start = Instant::now();
     let isa_level = resolve_isa_level(force_isa)?;
     let (shard_idx_opt, shard_tot_opt) = match shard {
@@ -1174,27 +1223,41 @@ pub fn try_solve_bz_with_isa_and_shard(
         cutoff
     };
 
-    // Cond A6-2: trivial zero-cutoff exclusion.
-    if effective_w == 0 {
-        return Ok(Some(SearchResult {
-            status: SearchStatus::Excluded,
+    let stop = EnumerationStop { deadline, stopped: AtomicBool::new(false) };
+    let result = |witness: Option<Witness>, nodes: u64, completed: u64, total: u64| {
+        let status = if witness.is_some() {
+            SearchStatus::Witness
+        } else if stop.stopped.load(Ordering::Acquire) {
+            SearchStatus::Incomplete
+        } else {
+            SearchStatus::Excluded
+        };
+        SearchResult {
+            status,
             cutoff,
             effective_cutoff: effective_w,
             kernel_even: parity.even,
-            witness: None,
-            stats: SolverStats::default(),
+            witness,
+            stats: SolverStats { nodes, ..Default::default() },
             wall_s: start.elapsed().as_secs_f64(),
-            tasks_spawned: 1,
-            tasks_completed: 1,
+            tasks_spawned: total,
+            tasks_completed: completed,
             isa_level,
-            completed_frontier_tasks: 1,
-            total_frontier_tasks: 1,
-            progress_pct: 100.0,
+            completed_frontier_tasks: completed,
+            total_frontier_tasks: total,
+            checkpoint_remaining_tasks: None,
+            stop_reason: (status == SearchStatus::Incomplete).then_some("timeout"),
+            progress_pct: if total == 0 { 100.0 } else { 100.0 * completed as f64 / total as f64 },
             shard_index: shard_idx_opt,
             shard_total: shard_tot_opt,
-        }));
+        }
+    };
+    if effective_w == 0 {
+        return Ok(Some(result(None, 0, 1, 1)));
     }
-
+    if stop.should_stop() {
+        return Ok(Some(result(None, 0, 0, 1)));
+    }
     let check_basis = F2Basis::from_rows(prob.n, &prob.checks);
     let gen_basis = check_basis.kernel_basis();
     let k_dim = gen_basis.len();
@@ -1203,23 +1266,10 @@ pub fn try_solve_bz_with_isa_and_shard(
 
     // Cond A6-2: K == 0 or k == 0 => no nontrivial logicals exist in this subproblem!
     if k_dim == 0 || k_dim <= r_z {
-        return Ok(Some(SearchResult {
-            status: SearchStatus::Excluded,
-            cutoff,
-            effective_cutoff: effective_w,
-            kernel_even: parity.even,
-            witness: None,
-            stats: SolverStats::default(),
-            wall_s: start.elapsed().as_secs_f64(),
-            tasks_spawned: 1,
-            tasks_completed: 1,
-            isa_level,
-            completed_frontier_tasks: 1,
-            total_frontier_tasks: 1,
-            progress_pct: 100.0,
-            shard_index: shard_idx_opt,
-            shard_total: shard_tot_opt,
-        }));
+        return Ok(Some(result(None, 0, 1, 1)));
+    }
+    if stop.should_stop() {
+        return Ok(Some(result(None, 0, 0, 1)));
     }
 
     let scaled_max_evals = if w27_p3e {
@@ -1246,6 +1296,9 @@ pub fn try_solve_bz_with_isa_and_shard(
     }
 
     let l_x = build_dual_logical_basis(prob.n, &gen_basis, &prob.stabilizers)?;
+    if stop.should_stop() {
+        return Ok(Some(result(None, 0, 0, 1)));
+    }
     let target_lb = effective_w + 1;
     let gray_cost_raw = if k_dim <= 24 {
         (1u64 << k_dim) - 1
@@ -1259,8 +1312,12 @@ pub fn try_solve_bz_with_isa_and_shard(
         let block_len = prob.n.div_ceil(2);
         let (best_cost, (blocks, weights, use_gray)) =
             choose_bz_order(prob.n, block_len, compare_orders, |order| {
-                let blks = build_zimmermann_blocks_ordered(prob.n, &gen_basis, &l_x, order)?;
-                if blks.is_empty() {
+                let blks = if stop.should_stop() {
+                    Vec::new()
+                } else {
+                    build_zimmermann_blocks_ordered(prob.n, &gen_basis, &l_x, order)?
+                };
+                if blks.is_empty() || stop.should_stop() {
                     return Ok::<(u64, (Vec<InfoBlock>, Vec<usize>, bool)), String>((
                         u64::MAX,
                         (blks, Vec::new(), false),
@@ -1273,6 +1330,9 @@ pub fn try_solve_bz_with_isa_and_shard(
                 let cost = blk_cost.min(gray_cost);
                 Ok((cost, (blks, wts, u_gray)))
             })?;
+        if stop.should_stop() {
+            return Ok(Some(result(None, 0, 0, 1)));
+        }
         if blocks.is_empty() || best_cost > scaled_max_evals {
             return Ok(None);
         }
@@ -1284,65 +1344,23 @@ pub fn try_solve_bz_with_isa_and_shard(
                 &stab_basis,
                 &blocks[0],
                 effective_w,
+                &stop,
                 &mut evals,
                 isa_level,
             );
-            let status = if witness.is_some() {
-                SearchStatus::Witness
-            } else {
-                SearchStatus::Excluded
-            };
-            return Ok(Some(SearchResult {
-                status,
-                cutoff,
-                effective_cutoff: effective_w,
-                kernel_even: parity.even,
-                witness,
-                stats: SolverStats {
-                    nodes: evals.max(1),
-                    ..Default::default()
-                },
-                wall_s: start.elapsed().as_secs_f64(),
-                tasks_spawned: 1,
-                tasks_completed: 1,
-                isa_level,
-                completed_frontier_tasks: 1,
-                total_frontier_tasks: 1,
-                progress_pct: 100.0,
-                shard_index: shard_idx_opt,
-                shard_total: shard_tot_opt,
-            }));
+            let complete = u64::from(witness.is_some() || !stop.stopped.load(Ordering::Acquire));
+            return Ok(Some(result(witness, evals, complete, 1)));
         }
 
-        let mut layers: Vec<(usize, usize)> = Vec::new();
-        for (bi, &max_w) in weights.iter().enumerate() {
-            for w in 1..=max_w {
-                layers.push((bi, w));
-            }
-        }
+        let layers = weights.iter().enumerate().flat_map(|(bi, &max_w)| {
+            (1..=max_w).map(move |w| (bi, w))
+        });
         let units = bz_shard_units(k_dim, layers, shard)?;
         let total_units = units.len() as u64;
         if units.is_empty() {
-            return Ok(Some(SearchResult {
-                status: SearchStatus::Excluded,
-                cutoff,
-                effective_cutoff: effective_w,
-                kernel_even: parity.even,
-                witness: None,
-                stats: SolverStats::default(),
-                wall_s: start.elapsed().as_secs_f64(),
-                tasks_spawned: 0,
-                tasks_completed: 0,
-                isa_level,
-                completed_frontier_tasks: 0,
-                total_frontier_tasks: 0,
-                progress_pct: 100.0,
-                shard_index: shard_idx_opt,
-                shard_total: shard_tot_opt,
-            }));
+            return Ok(Some(result(None, 0, 0, 0)));
         }
 
-        let stop = AtomicBool::new(false);
         let next_u = AtomicUsize::new(0);
         let total_evals = AtomicU64::new(0);
         let completed_units = AtomicU64::new(0);
@@ -1367,7 +1385,7 @@ pub fn try_solve_bz_with_isa_and_shard(
                     let mut local_evals = 0u64;
                     let mut local_done = 0u64;
                     loop {
-                        if stop.load(Ordering::Acquire) {
+                        if stop.should_stop() {
                             break;
                         }
                         let ui = next_u.fetch_add(1, Ordering::Relaxed);
@@ -1415,7 +1433,10 @@ pub fn try_solve_bz_with_isa_and_shard(
                             if g.as_ref().map_or(true, |prev| wit.weight < prev.weight) {
                                 *g = Some(wit);
                             }
-                            stop.store(true, Ordering::Release);
+                            stop.stopped.store(true, Ordering::Release);
+                            break;
+                        }
+                        if stop.stopped.load(Ordering::Acquire) {
                             break;
                         }
                         local_done += 1;
@@ -1429,48 +1450,13 @@ pub fn try_solve_bz_with_isa_and_shard(
         let witness = found.into_inner().unwrap();
         let evals_tot = total_evals.load(Ordering::Acquire);
         let done_u = completed_units.load(Ordering::Acquire);
-        let status = if witness.is_some() {
-            SearchStatus::Witness
-        } else {
-            SearchStatus::Excluded
-        };
-        let comp_f = if status == SearchStatus::Excluded {
-            total_units
-        } else {
-            done_u
-        };
-        let progress_pct = if total_units == 0 {
-            100.0
-        } else {
-            (comp_f as f64) * 100.0 / (total_units as f64)
-        };
-        return Ok(Some(SearchResult {
-            status,
-            cutoff,
-            effective_cutoff: effective_w,
-            kernel_even: parity.even,
-            witness,
-            stats: SolverStats {
-                nodes: if shard_idx_opt.is_some() {
-                    evals_tot
-                } else {
-                    evals_tot.max(1)
-                },
-                ..Default::default()
-            },
-            wall_s: start.elapsed().as_secs_f64(),
-            tasks_spawned: total_units,
-            tasks_completed: comp_f,
-            isa_level,
-            completed_frontier_tasks: comp_f,
-            total_frontier_tasks: total_units,
-            progress_pct,
-            shard_index: shard_idx_opt,
-            shard_total: shard_tot_opt,
-        }));
+        return Ok(Some(result(witness, evals_tot, done_u, total_units)));
     }
 
     let blocks = build_zimmermann_blocks(prob.n, &gen_basis, &l_x)?;
+    if stop.should_stop() {
+        return Ok(Some(result(None, 0, 0, 1)));
+    }
     if blocks.is_empty() {
         return Ok(None);
     }
@@ -1493,6 +1479,7 @@ pub fn try_solve_bz_with_isa_and_shard(
             &stab_basis,
             &blocks[0],
             effective_w,
+            &stop,
             &mut evals,
             isa_level,
         )
@@ -1503,6 +1490,9 @@ pub fn try_solve_bz_with_isa_and_shard(
                 continue;
             }
             for w in 1..=max_w {
+                if stop.should_stop() {
+                    break 'outer;
+                }
                 if let Some(wit) = enumerate_block_weight(
                     prob,
                     &stab_basis,
@@ -1510,6 +1500,7 @@ pub fn try_solve_bz_with_isa_and_shard(
                     w,
                     effective_w,
                     threads,
+                    &stop,
                     &mut evals,
                     isa_level,
                 ) {
@@ -1521,30 +1512,53 @@ pub fn try_solve_bz_with_isa_and_shard(
         found
     };
 
-    let status = if witness.is_some() {
-        SearchStatus::Witness
-    } else {
-        SearchStatus::Excluded
-    };
+    let complete = u64::from(witness.is_some() || !stop.stopped.load(Ordering::Acquire));
+    Ok(Some(result(witness, evals, complete, 1)))
+}
 
-    Ok(Some(SearchResult {
-        status,
-        cutoff,
-        effective_cutoff: effective_w,
-        kernel_even: parity.even,
-        witness,
-        stats: SolverStats {
-            nodes: evals.max(1),
-            ..Default::default()
-        },
-        wall_s: start.elapsed().as_secs_f64(),
-        tasks_spawned: 1,
-        tasks_completed: 1,
-        isa_level,
-        completed_frontier_tasks: 1,
-        total_frontier_tasks: 1,
-        progress_pct: 100.0,
-        shard_index: None,
-        shard_total: None,
-    }))
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use qedist_core::code::{CSSCode, Sector};
+    use std::time::Duration;
+
+    #[test]
+    fn deadline_interrupts_gray_and_fixed_weight_enumeration() {
+        let code = CSSCode::from_sparse(None, 20, &[], &[], 1, vec![], None, &[], &[], None).unwrap();
+        let prob = SectorProblem::whole(&code, Sector::X, false);
+        let stab = F2Basis::new(20);
+        let blk = InfoBlock {
+            fresh_count: 20, k_dim: 20, n_words: 1, sig_words: 1,
+            n_active: 20, n_zero: 0,
+            gen_flat: (0..20).map(|i| 1 << i).collect(),
+            sig_flat: vec![1; 20],
+        };
+        let expired = || EnumerationStop {
+            deadline: Some(Instant::now() - Duration::from_secs(1)),
+            stopped: AtomicBool::new(false),
+        };
+        let stop = expired();
+        let mut evals = 0;
+        assert!(run_full_gray(&prob, &stab, &blk, 0, &stop, &mut evals, IsaLevel::Scalar).is_none());
+        assert_eq!(evals, 0);
+        assert!(stop.stopped.load(Ordering::Acquire));
+        for w in [2, 3] {
+            let stop = expired();
+            // Start partway through the polling interval and require an in-loop stop.
+            let mut evals = 254;
+            assert!(enumerate_from_i0(&prob, &stab, &blk, w, 0, 0, &mut [0], &mut [0],
+                &stop, &mut evals, IsaLevel::Scalar).is_none());
+            assert_eq!(evals, 256);
+            assert!(stop.stopped.load(Ordering::Acquire));
+        }
+        for modern in [false, true] {
+            let result = try_solve_bz_until(&prob, 1, false, 4, DEFAULT_BZ_MAX_EVALS,
+                None, None, modern, expired().deadline).unwrap().unwrap();
+            assert_eq!(result.status, SearchStatus::Incomplete);
+            assert_eq!(result.stop_reason, Some("timeout"));
+            assert_eq!(result.tasks_completed, 0);
+            assert!(result.certified_exclusion_floor().is_none());
+        }
+    }
 }

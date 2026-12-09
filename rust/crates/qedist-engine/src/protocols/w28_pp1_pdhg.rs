@@ -1,4 +1,3 @@
-//! Wave 28 Route 1 (`w28_r1_pp1`, `docs/proposals/w28/w28_r1_pp1_pdhg_spec.md`, `#577/#580/#581`):
 //! 2-Hop Pure-`i64` Fixed-Point (`Q12`) `O(w)` Restarted PDHG (`LP_PP1`) + Scale-Invariant Exact
 //! `Top-b` Certification (Theorem 1) + Exact Reduced-Cost Site Blocking (Theorem 2, `PP1-Fixpoint`).
 //!
@@ -6,7 +5,7 @@
 //! - ZERO `f32`/`f64` anywhere -> `100.000%` cross-ISA bit-exact (`avx512 == avx2 == scalar`)!
 //! - ZERO `O(w^2)` matrix build -> `O(w)` rank-1 operators (`kx_{s,v} = S_s - 2*xb[v]`, `L[q] += Z_s - 2*z_{s,q}`).
 //! - ZERO heap allocations in steady-state DFS (`W28Pp1Scratch` preallocated once per worker, `0 B` when off).
-//! - Task-local per-depth warm-start cleared on frontier task entry & `wt < wdeg_min_depth` -> `nodes(T) == nodes(1)`.
+//! - Clear the task-local warm start on task entry and at `wt < wdeg_min_depth`.
 //! - 100.000% sound across ALL modes (`Whole`, `Stripe`, `Anchor`, `A1b`, `A8`, `S2`, `--shard`, `--trace-witness`).
 
 use crate::csr::CsrCode;

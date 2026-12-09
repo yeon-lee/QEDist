@@ -1,6 +1,6 @@
 # Sixteen-thread searches on 69 CSS codes
 
-The Rust `w67` build searched 69 instances from the [four-thread survey](bench_100_lt2k_osg4c_results.md) with `--threads 16 --protocol w30-auto --sector auto` and a 1,400-second budget per job. The deeper searches completed 63 exclusions, found two logical witnesses, and reached the time limit on four inputs. The tables retain the input IDs from that survey. Each time is the wall time of one 16-thread job unless the row specifies several shards.
+The Rust `w67` build searched 69 instances from the [four-thread survey](bench_100_lt2k_osg4c_results.md) with `--threads 16 --protocol w30-auto --sector auto` and a 1,400-second budget per job. The deeper searches completed 63 exclusions, found two logical witnesses, and reached the time limit on four inputs. The tables retain the run IDs. Row 12, `994-142-38`, uses the same checks as `994-142-40` in the [distance catalogue](qedist_50code_paired.md#two-later-exact-distances). Each time is the wall time of one 16-thread job unless the row specifies several shards.
 
 A completed search through `W` gives `d ≥ W + 1`. Rows labeled *full* used a cutoff one below a known upper bound and thereby established equality. The two witnesses establish upper bounds.
 

@@ -29,7 +29,7 @@ pub mod w6_flags;
 
 pub use bitset::{BitSet, DynBitSet};
 pub use bz::{
-    try_solve_bz, try_solve_bz_with_isa, try_solve_bz_with_isa_and_shard, DEFAULT_BZ_MAX_EVALS,
+    try_solve_bz, try_solve_bz_until, try_solve_bz_with_isa, try_solve_bz_with_isa_and_shard, DEFAULT_BZ_MAX_EVALS,
 };
 pub use checkpoint::{Checkpoint, CheckpointHandle};
 pub use csr::{CsrCode, RowChunk};

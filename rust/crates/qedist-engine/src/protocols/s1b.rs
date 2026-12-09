@@ -1,13 +1,11 @@
 //! Protocol `S1b`: 2-XOR Equivalence & Bipartition Component Propagation.
 //!
-//! Strictly implements `docs/proposals/search_protocols.md §4.2 (Rule S1.4)` and
-//! `verify/soundness_audit.md` (`Cond S1b-1`):
 //! - Collects all checks with `avail_deg == 2` (`A_i = {u_i, v_i}`, parity `s_i in {0, 1}`).
 //! - Runs 2-coloring BFS on the active 2-XOR graph:
 //!   - Odd-parity cycle => instant `Prune(Custom)`!
 //!   - Computes disjoint component minimum weight `M_2 = sum_k min(|L_k|, |R_k|)` -> if `M_2 > b`, PRUNE!
 //!   - Checks side feasibility (`M_2 - m_k + |X| > b`, or stabilizer slack violation `|X ∩ g_red| > slack[g]`).
-//!   - **`Cond S1b-1` (Mandatory Audit Guard)**: Immediately `break`s out of the component loop
+//!   - **`Cond S1b-1`**: Immediately `break`s out of the component loop
 //!     upon forcing ANY component side (so stale `M_2` is NEVER used against `C_{k+1}`!), and
 //!     checks `bad > 0` and `sw == 0` after every forced-1!
 

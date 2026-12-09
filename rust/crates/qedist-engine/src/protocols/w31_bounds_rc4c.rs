@@ -16,7 +16,7 @@
 //!   - 2-check component `{c1, c2}`: `min(min_{u in S_{c1} ∩ S_{c2}} rc4[u], min_{S_{c1}} rc4 + min_{S_{c2}} rc4)`.
 //!   - Component of size `3..=8`: exact `0/1` subset hitting-set DP over `2^sz <= 256` states.
 //! - Dynamically recovers full additivity the instant shared 4-cycle sites become dead/locked!
-//! - 100% pure portable Rust, scalar, deterministic (`nodes(T) == nodes(1)`, 5-ISA `gisa` exact).
+//! - Uses deterministic scalar arithmetic in portable Rust.
 
 use std::cell::RefCell;
 

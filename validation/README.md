@@ -20,3 +20,5 @@ The command above reproduces the archived search settings. Omitting `--no-propos
 ## Tests
 
 Run `python -m unittest discover -s tests -v` from the source directory. Tests cover small-code distance oracles, input validation, CSS and LP coverage, fixed pruning settings, kernel parity, product-group actions, resumed and sharded searches, circuit models, portable archives and corrupted records. Symmetry tests include relabeled coordinates, fixed points, induced LP stripe actions and altered generator files or root lists. The CI workflow runs on Linux and macOS.
+
+Run `cargo test --workspace --locked --manifest-path rust/Cargo.toml` from the repository root, or `cargo test --workspace --locked` from `rust/`, to test the Rust solver. CI also builds the release executable and verifies that its BB144 example returns code distance 12 with a checked physical witness.

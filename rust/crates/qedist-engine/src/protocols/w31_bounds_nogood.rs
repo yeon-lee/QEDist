@@ -13,7 +13,7 @@
 //! - Uses exact `O(nw)` bitboard forbidden-set dominance `(state.free_mask[w] & !E.free[w]) == 0`
 //!   (`free_N ⊆ free_E` <=> `F_E ⊆ F_N`) in a per-worker 2-way set-associative L2 table (`1024`
 //!   entries, `~286 KiB`, `0 B` when OFF, O(1) epoch reset at `on_root_start`, `on_task_start`, and
-//!   whenever `wt < state.wdeg_min_depth` -> `100.000% nodes(T) == nodes(1)`, zero cross-root sharing!).
+//!   whenever `wt < state.wdeg_min_depth` to prevent cross-root sharing).
 //! - 100% pure portable Rust, deterministic across all 5 ISA tiers (`gisa`).
 
 use crate::csr::CsrCode;

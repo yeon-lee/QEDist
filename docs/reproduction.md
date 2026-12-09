@@ -10,7 +10,7 @@ After extracting it, follow its `README.md` and `CLAIM_MAP.md`. Python 3.10 or l
 python3.12 -B reproduce.py verify
 ```
 
-The archive includes the completed 82-case catalogue timing refresh, the 63 matched earlier measurements, and the subsequent NM-P83, RA-4-23N and Hong exclusions. It also provides commands to repeat the four configurations of the weighted bound, matched cutoff sweeps, and LP tensor-block comparisons. The drivers compile the engines used for those measurements. Baseline methods require the dependencies described in the archive. Historical implementation labels identify those preserved measurements. The public software version is 0.1.
+The archive includes the completed 82-case catalogue timing refresh, the 63 matched earlier measurements, and the subsequent NM-P83, RA-4-23N and Hong exclusions. It also provides commands to repeat the four configurations of the weighted bound, matched cutoff sweeps, and LP tensor-block comparisons. The drivers compile the engines used for those measurements. Baseline methods require the dependencies described in the archive. Historical implementation labels identify those preserved measurements. The archived runs use QEDist 0.1.
 
 The public package enables the proposed-addition test by default for new CSS and LP searches and for calibration. `--no-proposed-additions` disables it. Resume inherits the saved setting when neither flag is supplied. Its tests include exhaustive small-code comparisons, product-group symmetry, sharding, resume checks and evidence auditing.
 

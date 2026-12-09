@@ -1,9 +1,8 @@
 //! Wave 34 Pillar `W34-B2` (`--w34-pre-s18` / `+w34pres18`, with independent ablation toggles
 //! `--w34-anc-d4` / `+w34ancd4` and `--w34-cut-replay` / `+w34cutreplay`):
-//! Two `~25 ns` Strictly Read-Only, Zero-Poisoning Pre-`D2` / Pre-`S18` Pruners!
+//! Read-only pruning before `D2` and `S18`.
 //!
-//! Strictly implements `docs/proposals/code/w34/w34_turnkey_spec.md §2 (W34-B2)` + `#90` guard #3:
-//! - **ZERO mutation of `state.d4_scratch`:** avoids `+w31d4inh`'s `0.537x` node blowup completely!
+//! - Both stages leave `state.d4_scratch` unchanged.
 //!   On a miss, `D2`, `S12-D4`, and `S18-Cut` run completely pristine.
 //! - **Stage 1 (`+w34ancd4`, post-`S1a` / pre-`D2`):**
 //!   - Maintains a DFS-synchronized stack of ancestor `D4` snapshots (probing the last `K = 4`

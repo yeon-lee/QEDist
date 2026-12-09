@@ -1,4 +1,4 @@
-//! Addendum 18o (`+g6rc` & `+g6sc`, Fable 5.2 Proposals #1 & #3):
+//! `+g6rc` and `+g6sc` implement a
 //! Forced-partner additive reduced-cost fixpoint lock & certified `S76` child bound.
 //!
 //! Mathematical proof (100% sound on ALL codes, girth-6 and 4-cycle alike):
@@ -13,7 +13,7 @@
 //! - If `rc_plus[q] > g4` (including `∞` when some satisfied `c ∈ disj(q)` has `(c ∩ A) \ {q} == ∅`),
 //!   `q` cannot appear in any feasible completion and is locked out of `A`. Iterating to fixpoint
 //!   prunes immediately if any unsatisfied check (`state.syndrome`) loses all alive sites.
-//! - Scalar, deterministic, 100% bit-exact across all 5 ISA tiers (`nodes(T) == nodes(1)`).
+//! - The scalar integer calculation is independent of the selected ISA.
 
 use std::cell::RefCell;
 

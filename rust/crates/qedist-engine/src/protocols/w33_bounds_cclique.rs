@@ -1,7 +1,6 @@
 //! Wave 33 Pillar 4B (`W33-B4b` `--w33-cclique` / `+w33cclique` / `+w33cgclique`):
 //! Signed Conflict-Clique, Odd-Cycle & Ceiling Site-Rounded Dual Cuts with Zero-Trust Verifier.
 //!
-//! Strictly implements `docs/proposals/code/w33/turnkey_spec_w33_bounds.md §5`:
 //! - **NEVER** applies naive floor rounding without subtracting certified upper-bound inequalities.
 //! - Operates strictly on the local unsatisfied-check patch `U` (`|U| <= 32`) & live incident sites
 //!   `S_U = ⋃_{c in U} (c ∩ A)` (`|S_U| <= 256`) at `0 <= g4 <= 15` (ZERO `O(n + m)` full scan!).

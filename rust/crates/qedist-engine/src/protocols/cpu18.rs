@@ -1,4 +1,4 @@
-//! Wave 29 Stage-2 (`Astra Max #98`, 0.000% node drift, 5-tier OSG portable ISA):
+//! ISA-dispatched sharpening and overload checks for `S18` and `D2`.
 //! - Outlined 5-tier `S18` Step 5 sharpening + Step 6 header (`step5_sharpen_cuts_*`)
 //! - Zero-`popcnt` YMM/ZMM `even_bound_d2` dense predicates (`any_*`, `col_*`, `over_*`)
 //! - Strictly 0 `avx512vl`, 0 `avx512bw`, 0 `avx512dq`, 0 `kmovb`: 4-qword ZMM tails use
@@ -584,7 +584,7 @@ unsafe fn z_andnot(
     std::arch::x86_64::_mm512_andnot_si512(mask, v)
 }
 
-/// Wave PP-3 (`+s18fast`, Astra Max PP-Track #3 §2.3): exact bitmask of null rows whose
+/// `+s18fast` — exact bitmask of null rows whose
 /// max bit-level `L(Z_zi) <= k` (`k in 0..=3`). Any `Z_zi` with `L(Z_zi) > key.0` has a
 /// strictly higher bit than `cur`, so `cur ^ Z_zi` can never be zero or improve `key`.
 #[cfg(target_arch = "x86_64")]
@@ -628,7 +628,6 @@ fn sharpen_allowed(
     allowed
 }
 
-/// Wave 29 Stage-2 (`w29s19`, `neon_w29s19_step5_reg_and_nullflip_spec.md` Target 1):
 /// All-ZMM register-resident zero-`tw` `step5_sharpen_cuts_avx512` for `W in {4, 8, 12, 16}`
 /// (`<= 16` ZMMs, `0` stack STLF roundtrips, fused `match key.0`, `0` `avx512vl/bw/dq`, `0` `kmovb`,
 /// `100.000%` bit-exact!).
@@ -835,7 +834,7 @@ pub(super) unsafe fn step5_sharpen_cuts_avx512<const W: usize, const C: usize>(
     }
 }
 
-/// Wave BB-8 (`+bbvec`, Astra Max `#132`): zero-`kmov*` AVX-512F + AVX2 vector primitives shared
+/// `+bbvec` — zero-`kmov*` AVX-512F + AVX2 vector primitives shared
 /// between `step5_sharpen_cuts_avx512_bb8` and `s18_tightker`'s `NW = 24..48` dense materializers.
 #[cfg(target_arch = "x86_64")]
 macro_rules! bb8v {

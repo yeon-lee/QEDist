@@ -1,8 +1,6 @@
 //! Wave 31b `W31b-B2` (`--w31-aff-tail` / `+w31afftail`):
 //! Universal Complete-Core Affine-Cokernel Defect Tail (`B = 5..12`, `g4 <= 8`).
 //!
-//! Converged #1 tail recommendation from Astra-BB §4 & Astra-LP §4 across ALL 4 families
-//! (BB, LP, PP, `|Aut|=1`):
 //! 1. Partitions alive domain `A = F ∩ u_alive` (or `F`) under certified `D4`/`D2` dual (`g4 in 0..=8`)
 //!    into the **complete** zero-cost core `C = { q in A : rc4[q] == 0 }` (`1 <= |C| <= 256`; never
 //!    truncated -> defers cleanly if `|C| > 256`!) and positive-cost defects `O = { q in A : 1 <= rc4[q] <= g4 }`.
@@ -19,7 +17,7 @@
 //! 6. Accepts ANY weight `|X| = |X_C| + |Y| <= B_eff` satisfying `rc(Y) + 4*(B_eff - |X|) <= g4`
 //!    and parity; checks `try_nontrivial_witness` directly (bumping `state.hom_dep_events` on
 //!    trivial stabilizer hits and continuing).
-//! - 100% pure portable Rust, deterministic (`nodes(T) == nodes(1)`, 5-ISA `gisa` exact).
+//! - Uses deterministic scalar arithmetic in portable Rust.
 
 use std::cell::RefCell;
 
@@ -825,7 +823,7 @@ mod tests {
 
     #[test]
     fn afftail_finds_d2_defect_witness_and_prunes_infeasible_with_zero_rows() {
-        // 6-site valid-prefix / valid-price exact regression test (Astra Batch C counterexample):
+        // Six-site regression with a valid prefix and valid prices:
         // Sites r=0 (selected), free x_0..x_4 = sites 1..=5; 5 checks {0, 1+i}.
         // Unique nonzero ker(H_X) vector is {0, 1, 2, 3, 4, 5} (weight 6 -> wt=1, budget=5).
         // Row dual prices in D4: rows 0..=2 have weight 4 (sites 1,2,3 -> load4=4, rc4=0 = core C),

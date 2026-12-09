@@ -1,7 +1,5 @@
 //! Protocol `A4-CDCL` (`W6-F`): Sound Thread-Local L2 Pure-Syndrome Nogood Cache.
 //!
-//! Strictly implements `docs/proposals/algebra_protocols.md §13.4` (Theorem `A4.4`)
-//! and `verify/soundness_audit.md` (`Cond A4-1..5`):
 //! - Thread-local lock-free `4096`-slot L2-resident table (zero cross-thread atomics,
 //!   0 bytes allocated when `!config.w6.a4_nogood`!).
 //! - Exact sorted `syn_checks: [u16; 9]` verification (ZERO hash-only hits per `Cond A4-4`!).

@@ -1255,7 +1255,7 @@ mod wire_p0 {
 
     #[test]
     fn rejects_non_automorphism_swap_on_matrix() {
-        // #61 Blocker #5 counterexample: H = {{0}}, swap 0<->1 does NOT preserve H!
+        // H = {{0}}, swap 0<->1 does NOT preserve H!
         let h = Matrix::new(2, vec![vec![0]]).unwrap();
         assert!(h.preserves_perm(&[0, 1]));
         assert!(!h.preserves_perm(&[1, 0]));

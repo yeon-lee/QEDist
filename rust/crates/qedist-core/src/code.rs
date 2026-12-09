@@ -81,19 +81,30 @@ struct CodeJsonDoc {
     #[serde(default)]
     sector_exchange: Option<Vec<usize>>,
     #[serde(default)]
-    witnesses: Option<WitnessMap>,
-    #[serde(default)]
     lp_layout: Option<LpLayoutJson>,
     #[serde(default)]
     construction: Option<Value>,
 }
 
-#[derive(Deserialize)]
-struct WitnessMap {
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WitnessMap {
     #[serde(rename = "X", default)]
-    x: Vec<Vec<usize>>,
+    pub(crate) x: Vec<Vec<usize>>,
     #[serde(rename = "Z", default)]
-    z: Vec<Vec<usize>>,
+    pub(crate) z: Vec<Vec<usize>>,
+}
+
+impl WitnessMap {
+    pub(crate) fn from_document(document: &Value) -> Result<Self, String> {
+        match document.get("witnesses") {
+            None => Ok(Self::default()),
+            Some(value) if value.is_object() => {
+                Self::deserialize(value).map_err(|err| format!("invalid witnesses: {err}"))
+            }
+            Some(_) => Err("witnesses must be an object with X or Z sector keys".into()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -179,7 +190,7 @@ impl CSSCode {
         validate_generators(&symmetry_generators, n, &bx, &bz)?;
 
         if let Some(ref lp) = lp_layout {
-            if (lp.ra * lp.rc + lp.sa * lp.sc) * lp.block_size != n {
+            if lp.physical_length() != Some(n) {
                 return Err("LP layout dimensions disagree with physical n".into());
             }
         }
@@ -258,6 +269,7 @@ impl CSSCode {
                 "unsupported schema '{schema}', expected '{CODE_SCHEMA}' or '{LP_SCHEMA}'"
             ));
         }
+        let witnesses = WitnessMap::from_document(&val)?;
         let doc: CodeJsonDoc =
             serde_json::from_value(val).map_err(|e| format!("malformed {CODE_SCHEMA}: {e}"))?;
 
@@ -291,10 +303,6 @@ impl CSSCode {
             lp_layout = Some(declared);
         }
 
-        let (wx, wz) = match doc.witnesses {
-            Some(w) => (w.x, w.z),
-            None => (Vec::new(), Vec::new()),
-        };
         Self::from_sparse(
             doc.name,
             doc.n,
@@ -303,8 +311,8 @@ impl CSSCode {
             doc.cyclic_period,
             doc.symmetry_generators,
             doc.sector_exchange,
-            &wx,
-            &wz,
+            &witnesses.x,
+            &witnesses.z,
             lp_layout,
         )
     }

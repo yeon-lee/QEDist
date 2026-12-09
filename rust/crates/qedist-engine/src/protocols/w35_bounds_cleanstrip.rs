@@ -1849,7 +1849,7 @@ impl CleanStripCatalog {
 
         // Expand each commuting pair into direct-product `(tier, gx, gy, l, m)` candidates,
         // then sort & deduplicate with a TOTAL CANONICAL PHYSICAL KEY independent of BFS order,
-        // generator presentation, or whether `action` is `Some` vs `None` (`#152` Blocker #2!).
+        // generator presentation, or whether `action` is `Some` vs `None`.
         let mut dp_candidates: Vec<(u8, Vec<usize>, Vec<usize>, usize, usize)> = Vec::new();
         for (p1, p2) in &raw_pairs {
             dp_candidates.extend(discover_direct_product_pairs(n, p1, p2, &hx_rows));
@@ -6724,7 +6724,7 @@ mod tests {
         assert_eq!(cat144_s.v.dim, 6);
         assert_eq!(cat144_s.h.dim, 6);
         assert!(cat144_s.diagonal.is_some());
-        // `#152` Blocker #2: canonical physical key MUST produce bit-identical `identity_sha256()`
+        // The canonical physical key must produce the same `identity_sha256()`
         // regardless of generator presentation AND regardless of `action = Some` vs `None`!
         assert_eq!(
             cat144.identity_sha256(),

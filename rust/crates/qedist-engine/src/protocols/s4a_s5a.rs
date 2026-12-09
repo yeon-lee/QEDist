@@ -2,10 +2,6 @@
 //! `S11` (Multi-Pass Even-Repaired Dual) + `S10` (Complementary-Slackness Collapse) +
 //! `S9` (Tight-Packing Block Collapse) + `S4a` (Top-b Dual & Global Fixing) +
 //! `S5a` (1-Pass `s5_check_mask` Scatter + Direct-Indexed Echelon Leaf Solver).
-//!
-//! Strictly implements `docs/proposals/search_protocols.md §7.2, §8.1, §16.1–§16.3, §18`,
-//! `#61` §3.1, `#63` #2–#3, and `verify/soundness_audit.md` (`Cond S4a-1..3`, `Cond S5a-1..3`,
-//! `Cond S9-1..3`, `Cond S10-1`).
 
 use crate::csr::CsrCode;
 use crate::protocols::{PruneDecision, PruneReason, SearchProtocol};

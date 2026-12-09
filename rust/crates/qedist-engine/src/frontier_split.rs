@@ -23,7 +23,7 @@ pub const FRONTIER_V2_HEADER_BYTES: usize = 192;
 pub const MAX_FRONTIER_V2_TASKS: usize = 4_000_000;
 pub const MAX_SHARD_CHAIN_DEPTH: usize = 64;
 
-/// Wave 10 `CleanStrip-Dual v2` sector-bound checkpoint envelope magic (`turnkey_w10_midtree_2x10x.md` §4).
+/// Magic bytes identifying a sector-bound CleanStrip checkpoint.
 pub const CLEANSTRIP_CKPT_MAGIC: [u8; 8] = *b"QDCSTR02";
 pub const CLEANSTRIP_CKPT_VERSION: u16 = 2;
 /// `completed_mask` bit 0: `SubproblemV` completed cleanly.
@@ -141,8 +141,8 @@ impl FrontierRunBinding {
     }
 }
 
-/// Hash the ordered sequence of subtasks (`0..tasks.len()`) so skipping `0..task_index` on
-/// resume is cryptographically committed to the exact ordered subtask plan (`#61` HIGH #4).
+/// Hash the ordered subtask plan so a resumed search can skip only the
+/// completed prefix of the same plan.
 pub fn compute_plan_sha256(entries: &[(usize, &str, usize, usize, usize, usize, [u8; 32])]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"QEDIST-PLAN-V2:");
@@ -160,7 +160,7 @@ pub fn compute_plan_sha256(entries: &[(usize, &str, usize, usize, usize, usize, 
     h.finalize()
 }
 
-/// Apply an ordered chain of deterministic round-robin shard slices sequentially (`#61` CRITICAL #1).
+/// Apply each round-robin slice to the tasks retained by the preceding slice.
 pub fn slice_shard_chain(mut tasks: Vec<WorkTask>, chain: &[(usize, usize)]) -> Vec<WorkTask> {
     for &(si, st) in chain {
         tasks = slice_child_shard(tasks, si, st);
@@ -673,9 +673,9 @@ pub fn validate_frontier_tasks(tasks: &[WorkTask], n: usize) -> Result<(), Strin
     Ok(())
 }
 
-/// Load and cryptographically verify `FrontierCheckpointV2` ONCE from disk (`#61` HIGH #3
-/// TOCTOU fix: caller routes on `binding.task_index`/`binding.shard_chain` and passes the exact
-/// in-memory `Arc<FrontierCheckpointV2>` into `SolverConfig::resume_frontier_loaded`).
+/// Load and verify a frontier checkpoint from one open file. The caller routes
+/// using the verified task index and shard chain, then passes the same snapshot
+/// to workers so the checkpoint cannot change between validation and use.
 pub fn load_frontier_checkpoint_v2_verified(path: &Path) -> Result<FrontierCheckpointV2, String> {
     let mut f = File::open(path)
         .map_err(|e| format!("failed to open frontier checkpoint '{}': {e}", path.display()))?;
@@ -724,7 +724,7 @@ pub fn peek_checkpoint_magic(path: &Path) -> Result<[u8; 8], String> {
 }
 
 /// Create a unique same-directory staging path for writing an inner `QDFRNT02` snapshot
-/// prior to atomic `QDCSTR02` bundle publication (`turnkey_w9_cleanstrip_dual.md` §6).
+/// before publishing the enclosing `QDCSTR02` bundle atomically.
 pub fn create_staging_ckpt_path(target: &Path, sector: CleanStripSector) -> PathBuf {
     static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1502,9 +1502,8 @@ mod tests {
 
         let _ = fs::remove_file(&p);
 
-        // `#61` CRITICAL #1 regression test: un-checkpointed parent `1/2` PLUS 16 children
-        // `c/16` of checkpointed parent `0/2` MUST form a 100% disjoint exact cover of all 32
-        // items (zero gaps, zero duplicates)!
+        // Parent shard `1/2` and the 16 children of parent shard `0/2`
+        // must cover the 32 items exactly once.
         let mut all32 = Vec::new();
         for i in 0..32u32 {
             all32.push(WorkTask {

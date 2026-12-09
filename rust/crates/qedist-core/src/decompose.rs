@@ -1,13 +1,9 @@
-//! Protocol `A5`: Zero-Metadata Generalized Anchor–Stripe (`A5a`) & Exact HGP Künneth (`A5b`)
-//! Decompositions.
+//! Anchor–stripe and hypergraph-product decompositions.
 //!
-//! Strictly obeys all `verify/soundness_audit.md` conditions:
-//! - `Cond A5a-1`: Connected components of `H_X|_{V_1}` include degree-0 vertices as singletons.
-//! - `Cond A5a-2`: Stripe orbit collapsing ONLY uses generators explicitly verified to permute
-//!   the component partition `{B_1, ..., B_s}`.
-//! - `Cond A5a-3`: Intra-stripe symmetry is restricted to `{g : g(B_j) == B_j}` and verified on
-//!   `(H^{(j)}, S_j)`.
-//! - `Cond A5b-1`: Mandatory Zero-Trust GF(2) `same_span` gate on both `H_X` and `H_Z`.
+//! Isolated vertices are singleton components. Stripes can be identified only by verified
+//! generators that preserve the component partition. Within each stripe, check the induced
+//! action on both its checks and its stabilizers. A proposed hypergraph product must
+//! reproduce both input row spaces over GF(2).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -20,7 +16,7 @@ use crate::code::{CSSCode, Sector};
 use crate::lp::SectorProblem;
 use crate::symmetry::{validate_generators, validate_generators_raw, SymmetryOrbits};
 
-/// Verified Hypergraph Product decomposition `HGP(H_1, H_2)` (Theorem `A5.2`–`A5.3`).
+/// Verified Hypergraph Product decomposition `HGP(H_1, H_2)`.
 #[derive(Clone, Debug)]
 pub struct HgpDecomposition {
     pub m1: usize,
@@ -44,7 +40,7 @@ pub struct HgpConstituentTask {
     pub phys_map: Vec<usize>,
 }
 
-/// Verified Generalized Anchor–Stripe decomposition (`A5a`, Theorem `A5.1`).
+/// Verified Generalized Anchor–Stripe decomposition.
 #[derive(Clone, Debug)]
 pub struct AnchorStripeDecomposition {
     pub sector: Sector,
@@ -93,7 +89,7 @@ fn transpose_matrix(rows: &[BitVec], n: usize) -> Vec<BitVec> {
 }
 
 /// Connected components of the qubit co-occurrence graph of `rows` restricted to `subset`.
-/// Explicitly includes degree-0 vertices of `subset` as singleton components (`Cond A5a-1`).
+/// Explicitly includes degree-0 vertices of `subset` as singleton components.
 fn subset_components(n: usize, rows: &[BitVec], subset: &[usize]) -> Vec<Vec<usize>> {
     let mut in_sub = vec![usize::MAX; n];
     for (local, &q) in subset.iter().enumerate() {
@@ -225,7 +221,7 @@ pub fn gamma_xz_bipartition(code: &CSSCode) -> Option<(Vec<usize>, Vec<usize>)> 
     // still assign any isolated vertices (color == -1) to side 0 if single component.
     if num_nonisolated_comps != 1 {
         // Assign remaining vertices consistently if possible; for multi-component codes,
-        // Stage 2 (1-WL) or simple component 2-coloring handles them safely via Theorem A5.1!
+        // Stage 2 (1-WL) or simple component 2-coloring handles them safely.
         for c in &mut color {
             if *c == -1 {
                 *c = 0;
@@ -254,7 +250,7 @@ pub fn gamma_xz_bipartition(code: &CSSCode) -> Option<(Vec<usize>, Vec<usize>)> 
     Some((s0, s1))
 }
 
-/// Attempt to recognize and zero-trust verify an exact Hypergraph Product `HGP(H_1, H_2)`
+/// Attempt to recognize and verify an exact Hypergraph Product `HGP(H_1, H_2)`
 /// from a candidate bipartition `(s0, s1)`.
 fn try_reconstruct_hgp(code: &CSSCode, v1: &[usize], v2: &[usize]) -> Option<HgpDecomposition> {
     let n = code.n;
@@ -418,7 +414,7 @@ fn try_reconstruct_hgp(code: &CSSCode, v1: &[usize], v2: &[usize]) -> Option<Hgp
         }
     }
 
-    // MANDATORY ZERO-TRUST GF(2) VERIFICATION GATE (Theorem A5.2, Cond A5b-1):
+    // MANDATORY row-space equality check:
     // Reconstruct full physical H_X_hat and H_Z_hat and assert exact `same_span`!
     let mut hx_hat = Vec::with_capacity(m1 * n2);
     for i in 0..m1 {
@@ -468,14 +464,14 @@ fn try_reconstruct_hgp(code: &CSSCode, v1: &[usize], v2: &[usize]) -> Option<Hgp
     })
 }
 
-/// Detect exact HGP Künneth structure (`A5b`) via `Gamma_XZ` bipartition + zero-trust GF(2) gate.
+/// Detect exact HGP Künneth structure (`A5b`) via `Gamma_XZ` bipartition + GF(2) gate.
 pub fn detect_hgp(code: &CSSCode) -> Option<HgpDecomposition> {
     let (s0, s1) = gamma_xz_bipartition(code)?;
     try_reconstruct_hgp(code, &s0, &s1).or_else(|| try_reconstruct_hgp(code, &s1, &s0))
 }
 
-/// Build the 1 or 2 exact classical constituent problems for `sector` from a verified `HgpDecomposition`
-/// (Theorem `A5.3` — works for arbitrary rank-deficient constituents!).
+/// Build the 1 or 2 exact classical constituent problems for `sector` from a verified `HgpDecomposition`.
+/// This includes rank-deficient constituents.
 pub fn hgp_kunneth_tasks(hgp: &HgpDecomposition, sector: Sector) -> Vec<HgpConstituentTask> {
     let h1t = transpose_matrix(&hgp.h1, hgp.n1);
     let h2t = transpose_matrix(&hgp.h2, hgp.n2);
@@ -585,9 +581,9 @@ pub fn hgp_kunneth_tasks(hgp: &HgpDecomposition, sector: Sector) -> Vec<HgpConst
 
 /// Representatives of linear combinations whose first component is zero (for exact `S_j`).
 ///
-/// `CODE-W6-N1c`: Uses an `O(1)` `pivot_idx` lookup + `first_one_from(w)` + `xor_assign_from_word`
-/// on `image`, FULL `rep.xor_assign` on `rep` (Astra `#206`: never suffix-only on `rep`!), and
-/// canonical `.to_rref()` output (Fable `#208`: insertion-order-independent canonical basis).
+/// Elimination may start at the pivot word for the image, but the matching
+/// representative needs a full XOR. Return reduced row echelon form so the basis
+/// is independent of insertion order.
 fn zero_images(pairs: Vec<(BitVec, BitVec)>, rep_n: usize) -> Vec<BitVec> {
     let Some(first) = pairs.first() else {
         return Vec::new();
@@ -762,7 +758,7 @@ fn build_anchor_stripe_candidate(
     if anchor_roots >= whole_roots {
         return None;
     }
-    // Wave 28 (`#650`): necessary condition for `root_gain_ok` before `subset_components` / RREF!
+    // Test the necessary root-count condition before computing components and their row spaces.
     if fast_prune
         && !(anchor_roots * 2 < whole_roots
             || (whole_roots != 2 && anchor_roots * 2 <= whole_roots + 1)
@@ -771,7 +767,7 @@ fn build_anchor_stripe_candidate(
         return None;
     }
 
-    // Connected components of `checks|_{V_1}`, INCLUDING degree-0 vertices as singletons (`Cond A5a-1`).
+    // Connected components of `checks|_{V_1}`, INCLUDING degree-0 vertices as singletons.
     let comps = subset_components(n, checks, v1);
     let total_components = comps.len();
 
@@ -783,7 +779,7 @@ fn build_anchor_stripe_candidate(
         }
     }
 
-    // Cond A5a-2: Filter `G_stripe` = generators in `G_block` EXPLICITLY VERIFIED to permute `{B_1..B_s}`!
+    // Filter `G_stripe` = generators in `G_block` EXPLICITLY VERIFIED to permute `{B_1..B_s}`!
     let mut g_stripe: Vec<&Vec<usize>> = Vec::new();
     let mut comp_parent: Vec<usize> = (0..total_components).collect();
     fn uf_find(p: &mut [usize], mut x: usize) -> usize {
@@ -833,7 +829,6 @@ fn build_anchor_stripe_candidate(
         }
     }
 
-    // `CODE-W6-N1c`:
     // 1. Eliminate `V_2` ONCE before `rep_cids`: `S_{V_1} = pi_{V_1}(row(S) ∩ F_2^{V_1})`,
     //    because `B_j ⊆ V_1 => row(S) ∩ F_2^{B_j} = (row(S) ∩ F_2^{V_1}) ∩ F_2^{B_j}`!
     let s_v1 = confined_stabilizers_from_rows(n, stab_basis.rows(), v1);
@@ -926,8 +921,7 @@ fn build_anchor_stripe_candidate(
         if stripe_ker > max_stripe_ker {
             max_stripe_ker = stripe_ker;
         }
-        // Wave 28 (`#650`): abort immediately before per-generator validation & 952 row permutes
-        // whenever this stripe already makes `stripe_ok && root_gain_ok` provably false!
+        // Skip generator validation once this stripe rules out the proposed split.
         if fast_prune {
             let this_stripe_ok = stripe_ker <= 24 || (total_components >= 2 && local_n * 2 <= n);
             let this_low_ker = stripe_ker <= 16;
@@ -939,7 +933,7 @@ fn build_anchor_stripe_candidate(
             }
         }
 
-        // Cond A5a-3: intra-stripe symmetries restricted to `{g in G_stripe : g(B_j) == B_j}`
+        // Intra-stripe symmetries restricted to `{g in G_stripe : g(B_j) == B_j}`
         // AND explicitly verified on `(H^{(j)}, S_j)` reusing `(cb, sb)` (0 extra RREFs!).
         let mut local_gens = Vec::new();
         for gen in &g_stripe {
@@ -1010,8 +1004,7 @@ pub fn decompose_sector(
     decompose_sector_w20(code, sector, use_symmetry, false)
 }
 
-/// Wave 20 `W20-C1c` (`#924`/`#925`): adds `w20_c1_opt` tightening `whole_roots == 2 && max_row >= 8`
-/// `max_stripe_ker <= 12` (unlocks `+23.4%` free gain on `682-32-38` while keeping `100%` W6–W19.1 parity!).
+/// Optionally limit the stripe kernel to dimension 12 for two-root sectors with a row of weight at least eight.
 pub fn decompose_sector_w20(
     code: &CSSCode,
     sector: Sector,
@@ -1021,9 +1014,7 @@ pub fn decompose_sector_w20(
     decompose_sector_w27(code, sector, use_symmetry, w20_c1_opt, false)
 }
 
-/// Wave 27 `W27-P3b` (`#376`): widens 1-WL color-cell `A5a` decomposition from `2..=8` to `2..=16`
-/// (with `r > 6` cumulative masks) strictly when `w27_p3b_wide == true` (`100.000%` `w25d-final`
-/// bit-exact when `false`!).
+/// Optionally consider up to 16 refinement color classes, with cumulative masks above six classes.
 pub fn decompose_sector_w27(
     code: &CSSCode,
     sector: Sector,
@@ -1075,9 +1066,7 @@ pub fn decompose_sector_w27_cfg(
     )
 }
 
-/// Wave 28 `W28-SymFast` Part B (`#79 §1 & §3`): when `w28_sym_fast == true`, deduplicates stripes
-/// lazily against already-kept representatives `(a = ci, b = ki, gens2 = ki.generators)` and runs
-/// `W7-A1` per-stripe symmetry discovery strictly ONLY on kept unique stripes (`13x-63x` startup!).
+/// Optionally discard equivalent stripes before discovering symmetries in the retained stripes.
 #[allow(clippy::too_many_arguments)]
 pub fn decompose_sector_w28_cfg(
     code: &CSSCode,
@@ -1102,8 +1091,7 @@ pub fn decompose_sector_w28_cfg(
     )
 }
 
-/// Wave 29 BB-Track #1 (`+bbc`, `Theorem BB-Decomp.1`): zero-trust verification of proposed
-/// site permutations directly against original `(H_X, H_Z)` row multisets.
+/// Check proposed site permutations against the original X and Z check-row multisets.
 pub fn bbc_verify_actions(
     n: usize,
     mut families: [Vec<Vec<usize>>; 2],
@@ -1182,8 +1170,7 @@ fn bbc_append_halves(candidates: &mut Vec<(Vec<usize>, Vec<usize>)>, site_rep: &
     }
 }
 
-/// Wave 29 `#948` (`+a5hd`): adds opt-in `w29_a5_highdeg` (`cand_b2_ker_cap = 16` strictly when
-/// `whole_roots == 2 && (avg_deg_v2 - avg_deg_v1) >= 0.5`), preserving `100%` `w25d-final` parity when `false`.
+/// Optionally raise the kernel cap to 16 for a two-root sector with a degree difference of at least 0.5.
 #[allow(clippy::too_many_arguments)]
 pub fn decompose_sector_w29_cfg(
     code: &CSSCode,
@@ -1210,8 +1197,7 @@ pub fn decompose_sector_w29_cfg(
     )
 }
 
-/// Wave 29 BB-Track #1 (`+bbc`, `Theorem BB-Decomp.1`): adds zero-trust `2`-orbit `A5a` fallback
-/// when `w29_g_orbit_split == true` (`100%` `w25d-final` parity when `false`).
+/// Optionally try a two-orbit partition using verified permutations.
 #[allow(clippy::too_many_arguments)]
 pub fn decompose_sector_w29_bbc_cfg(
     code: &CSSCode,
@@ -1335,9 +1321,7 @@ pub fn decompose_sector_w29_bbc_cfg(
         }
     }
 
-    // Precompute check-column degrees for `A5a-HighDeg` (`#167` #1, `Cond A5a-HD-1..3`):
-    // when stripes are tiny (`max_stripe_ker <= 4`), preferring the higher-degree anchor block `V_2`
-    // within `|delta_roots| <= 1` gives 1.82x–2.07x on `453-2-32` & `676-2-39` at 0 runtime cost!
+    // For small stripe kernels and nearly equal root counts, prefer the anchor block with higher check degree.
     let checks_for_deg = match sector {
         Sector::Z => &code.hx,
         Sector::X => &code.hz,
@@ -1392,8 +1376,7 @@ pub fn decompose_sector_w29_bbc_cfg(
             // Require stripes to actually decouple or be meaningfully smaller than n
             // (avoiding a giant un-decoupled single stripe of size ~0.8n with huge dim!).
             let max_stripe_n = decomp.stripes.iter().map(|s| s.problem.n).max().unwrap_or(0);
-            // Wave 7 `W7-A3` (`Cond A5a-SS-5`): `<= 16` unlocks `PK-B3-1270` (`ker=14`, `2x`)
-            // under `--profile css` while still strictly rejecting `bb_392`/`bb_756`/`bb_1152`/`twobga_600` (`ker >= 24`)!
+            // Small stripe kernels allow more decompositions to pass the root-count test.
             let low_ker_stripe = decomp.stripes.is_empty() || max_stripe_ker <= 16;
             let root_gain_ok = (decomp.anchor_roots * 2 < whole_roots)
                 || (whole_roots != 2
@@ -1433,11 +1416,9 @@ pub fn decompose_sector_w29_bbc_cfg(
 
     match best {
         Some((_, _, _, mut d)) => {
-            // Wave 7 `W7-A1` + `W7-A2` (`A5a-StripeSym`, Theorem `A5.5`, `Cond A5a-SS-1..4, 6`):
-            // Run ONLY on the winning decomposition and strictly when `use_symmetry == true`!
+            // Discover stripe symmetries only for the selected decomposition.
             if use_symmetry && !d.stripes.is_empty() && w28_sym_fast {
-                // `W28-SymFast` Part B (`#79 §3`): deduplicate against kept stripes FIRST (`a=ci, b=ki,
-                // gens2=ki.generators`), running `W7-A1` strictly ONLY on kept unique stripes!
+                // Compare against the retained stripes before computing their symmetry generators.
                 let many = d.stripes.len() > 1;
                 let mut flags = Vec::with_capacity(if many { d.stripes.len() } else { 0 });
                 {
@@ -1587,8 +1568,7 @@ pub fn decompose_sector_w29_bbc_cfg(
                         }
                     }
                 }
-                // `W7-A2` + `W28-SymFast` (`Theorem W28-5c.3`): Zero-trust same-sector stripe-to-stripe
-                // isomorphism deduplication with per-stripe lazy canonicalization memo (`<= 2S` calls!).
+                // Reuse canonicalized stripes when checking for same-sector isomorphisms.
                 if d.stripes.len() >= 2 {
                     let mut keep_flags = vec![false; d.stripes.len()];
                     {
@@ -1698,7 +1678,7 @@ mod w29_a5hd_tests {
 
     #[test]
     fn w6_n1c_shared_v2_confined_stabilizers_matches_naive_oracle_and_canonical_rref() {
-        // Construct n = 160 (> 2 words, testing word-boundary & low-word rep XOR per Astra #206!):
+        // The 160-bit vectors test pivot and representative updates across word boundaries.
         // V_1 = 0..100 split into B_0 = 0..40, B_1 = 40..100; V_2 = 100..160.
         // Build stabilizers where:
         // - r0, r1 cancel on V_2 at high bits (>= 128) leaving support purely in B_0 at word 0 (bit 3, 17)!
@@ -1764,7 +1744,7 @@ mod w29_a5hd_tests {
             assert_eq!(direct_fast, expected, "direct O(1) confined_stabilizers must match canonical RREF oracle");
             assert_eq!(two_stage, expected, "shared-V2 two-stage confined_stabilizers must match canonical RREF oracle");
 
-            // Insertion-order invariance (Fable #208): reverse raw_rows and confirm identical RREF rows!
+            // Reversing the input order must yield the same reduced basis.
             let mut rev_rows = raw_rows.clone();
             rev_rows.reverse();
             let rev_basis = F2Basis::from_rows(n, &rev_rows);

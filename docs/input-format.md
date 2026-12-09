@@ -97,6 +97,8 @@ The S₃ example uses A = `(1+r, s)` through left multiplication and C = `(1+s, 
 }
 ```
 
+Use JSON integers for `period` and `field`. Omitting `period`, `field`, or `check_basis` selects 1, 2, or `"raw"`, respectively. A supplied period must be positive. Witnesses use the uppercase sector keys `X` and `Z`.
+
 For A of size r_A × s_A and C of size r_C × s_C, the adapter forms
 
 \[

@@ -682,10 +682,9 @@ pub fn prepare_work_code_by_name(
     }
 }
 
-/// Deterministic `CleanStrip-Dual` split certification metadata for a prepared `SectorProblem`
-/// (`turnkey_w10_midtree_2x10x.md` §1/§4). Captures the exact solver-coordinate `CsrCode` matrix
-/// SHA-256, deterministic catalog identity digest, and whether 3-way `V -> HThin -> HRem` subsplit
-/// is certified for `QDCSTR02` checkpoint binding.
+/// Split metadata for the prepared `SectorProblem`. Records the solver-coordinate `CsrCode`
+/// matrix SHA-256, the deterministic catalogue identity and whether the three-way split
+/// `V -> HThin -> HRem` is certified for `QDCSTR02` checkpoint binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CleanStripTaskCert {
     pub csr_sha256: [u8; 32],
@@ -694,8 +693,7 @@ pub struct CleanStripTaskCert {
     pub has_thin_split: bool,
 }
 
-/// Fail-closed check whether `problem` admits a certified `CleanStrip-Dual` V/H split
-/// (`turnkey_w9_cleanstrip_dual.md` §6).
+/// Check whether `problem` admits a certified vertical/horizontal split.
 pub fn can_split_cleanstrip(problem: &SectorProblem) -> bool {
     let Ok(csr) = CsrCode::from_sector_problem(problem) else {
         return false;
@@ -709,7 +707,7 @@ pub fn can_split_cleanstrip(problem: &SectorProblem) -> bool {
 
 /// Certify a `CleanStrip-Dual` split on the EXACT preprocessed `work_code` (same `css_side`,
 /// same task coordinates, same post-A5 `work_code.generators`) that `run_sector_problem_by_name`
-/// will solve (`turnkey_w9_cleanstrip_dual.md` §2 Step 6 & §6, Wave-10 §1.2).
+/// will solve.
 pub fn certify_cleanstrip_for_protocol(
     protocol_name: &str,
     prob: &SectorProblem,
@@ -841,7 +839,7 @@ fn build_w6_work_code(
             && cfg.cutoff > 0
             && !p1.stabilizers.is_empty()
         {
-            // Wave 5 `[CODE-W5-N2a]` (Astra `#147`-approved): exact O(|E_X| * cw_Z) sparse
+            // Exact O(|E_X| * cw_Z) sparse
             // column-incidence CSS orthogonality check replacing O(mx * mz * n / 64) dense loop
             // (`47s -> 0.2ms` on `code22_ok28800`, bit-exact identical to `H_X H_Z^T == 0 mod 2`).
             let mut hz_inc: Vec<Vec<usize>> = vec![Vec::new(); p1.n];
@@ -1074,6 +1072,7 @@ pub fn run_sector_problem_by_name(
     prob: &SectorProblem,
     config: &SolverConfig,
 ) -> Result<SearchResult, String> {
+    let start = std::time::Instant::now();
     let norm = protocol_name.trim().to_ascii_lowercase();
     if let Some(w6_flags) = W6Flags::from_protocol_token(&norm) {
         let mut cfg = s11_w5_config(config);
@@ -1095,15 +1094,18 @@ pub fn run_sector_problem_by_name(
             is_bb_w6,
         );
         cfg.w6 = w6_flags;
-        // Wave 34 `W34-B1` (`--w34-primal-isd` / `+w34primal`): clock-free deterministic
+        // Wave 34 `W34-B1` (`--w34-primal-isd` / `+w34primal`): deterministic
         // pre-shard primal witness hunter (`0` `stats.nodes` mutation on miss -> 100% UNSAT invariance!).
         // Runs on BOTH whole-sector (`anchor_site == 0`) AND `AnchorStripe` (`anchor_site < n`) tasks!
-        if w6_flags.w34_primal_isd && cfg.checkpoint.is_none() && prob.anchor_site < prob.n {
+        if w6_flags.w34_primal_isd && cfg.node_cap == u64::MAX
+            && cfg.checkpoint.is_none() && prob.anchor_site < prob.n {
+            cfg.time_limit_secs = (config.time_limit_secs - start.elapsed().as_secs_f64()).max(0.0);
             if let Some(res) = w34_bounds_primal::try_w34_primal_isd(prob, &cfg)? {
                 return Ok(res);
             }
         }
         let (work_code, proto, inv) = build_w6_work_code(prob, &cfg)?;
+        cfg.time_limit_secs = (config.time_limit_secs - start.elapsed().as_secs_f64()).max(0.0);
         let res = solve_problem(&work_code, &cfg, proto)?;
         return Ok(unmap_result(res, &inv));
     }
@@ -1168,6 +1170,7 @@ pub fn probe_sector_problem_by_name(
     config: &SolverConfig,
     tier_cfg: &crate::tier_controller::TierConfig,
 ) -> Result<crate::tier_controller::KnuthProbeReport, String> {
+    let probe_start = std::time::Instant::now();
     if crate::tier_controller::fast_tier0_bypass(prob.n, config.cutoff) {
         return Ok(crate::tier_controller::KnuthProbeReport {
             fast_bypass: true,
@@ -1247,14 +1250,24 @@ pub fn probe_sector_problem_by_name(
             }
         }
         let (work_code, proto) = w6::W6Protocol::build(&csr, &cfg);
-        return p0::knuth_probe_csr(&work_code, &cfg, &proto, tier_cfg);
+        return p0::knuth_probe_csr(&work_code, &cfg, &proto, tier_cfg, probe_start);
     }
     let csr = CsrCode::from_sector_problem(prob)?;
     let mut cfg = config.clone();
     cfg.threads = 1;
     cfg.checkpoint = None;
     cfg.tier.straggler.enabled = false;
-    p0::knuth_probe_csr(&csr, &cfg, &P0Protocol, tier_cfg)
+    p0::knuth_probe_csr(&csr, &cfg, &P0Protocol, tier_cfg, probe_start)
+}
+
+/// Validate a normalized inner protocol before preprocessing or algebraic shortcuts.
+pub fn validate_protocol_name(name: &str) -> Result<(), String> {
+    let name = name.trim().to_ascii_lowercase();
+    if W6Flags::from_protocol_token(&name).is_some() {
+        Ok(())
+    } else {
+        legacy_protocol_runner(&name).map(|_| ())
+    }
 }
 
 /// Dispatch a protocol name string (case-insensitive) directly on a pre-built `CsrCode`.
@@ -1276,82 +1289,88 @@ pub fn run_protocol_by_name(
         let (work_code, proto) = w6::W6Protocol::build(code, &cfg);
         return solve_problem(&work_code, &cfg, proto);
     }
-    match norm.as_str() {
-        "p0" | "rust-qedist" | "baseline" => solve_problem(code, config, P0Protocol),
+    legacy_protocol_runner(&norm)?(code, config)
+}
+
+type ProtocolRunner = fn(&CsrCode, &SolverConfig) -> Result<SearchResult, String>;
+
+fn legacy_protocol_runner(name: &str) -> Result<ProtocolRunner, String> {
+    Ok(match name {
+        "p0" | "rust-qedist" | "baseline" => |code, config| solve_problem(code, config, P0Protocol),
         #[cfg(not(feature = "lean_release"))]
-        "s11" | "p0+s11" | "s11b" | "p0+s11b" => {
+        "s11" | "p0+s11" | "s11b" | "p0+s11b" => |code, config| {
             let cfg = s11_config(config);
             solve_problem(code, &cfg, P0Protocol)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s11_w5" | "s11d" | "p0+s11_w5" | "p0+s11d" => {
+        "s11_w5" | "s11d" | "p0+s11_w5" | "p0+s11d" => |code, config| {
             let cfg = s11_w5_config(config);
             solve_problem(code, &cfg, S11W5Marker)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s11+s10+s9" | "p0+s11+s10+s9" | "s11b+s10+s9" | "p0+s11b+s10+s9" => {
+        "s11+s10+s9" | "p0+s11+s10+s9" | "s11b+s10+s9" | "p0+s11b+s10+s9" => |code, config| {
             let cfg = s11_config(config);
             let proto = s4a_s5a::S4aProtocol::<false, true>::new(cfg.use_coset_pruning);
             solve_problem(code, &cfg, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s11_w5+s10+s9" | "p0+s11_w5+s10+s9" => {
+        "s11_w5+s10+s9" | "p0+s11_w5+s10+s9" => |code, config| {
             let cfg = s11_w5_config(config);
             let proto = s4a_s5a::S4aProtocol::<false, true>::new(cfg.use_coset_pruning);
             solve_problem(code, &cfg, Compose(S11W5Marker, proto))
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "a8" | "p0+a8" => {
+        "a8" | "p0+a8" => |code, config| {
             let proto = a8::A8Protocol::build(code);
             solve_problem(code, config, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "a1a" | "p0+a1a" => {
+        "a1a" | "p0+a1a" => |code, config| {
             let proto = a1::A1aProtocol::build(code);
             solve_problem(code, config, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "a1" | "a1b" | "p0+a1" | "p0+a1b" => {
+        "a1" | "a1b" | "p0+a1" | "p0+a1b" => |code, config| {
             let proto = a1::A1bProtocol::build(code);
             solve_problem(code, config, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s2" | "p0+s2" => {
+        "s2" | "p0+s2" => |code, config| {
             let (s2_code, s2_proto) = s2::build_s2(code, config.use_coset_pruning);
             solve_problem(&s2_code, config, s2_proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s3" | "p0+s3" => {
+        "s3" | "p0+s3" => |code, config| {
             let s3_code = s3::augment_s3_tier1(code, config.use_coset_pruning);
             solve_problem(&s3_code, config, P0Protocol)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s1a" | "p0+s1a" => {
+        "s1a" | "p0+s1a" => |code, config| {
             let proto = s1a::S1aProtocol::new(config.use_coset_pruning);
             solve_problem(code, config, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s1b" | "p0+s1b" => {
+        "s1b" | "p0+s1b" => |code, config| {
             let s1a_proto = s1a::S1aProtocol::new(config.use_coset_pruning);
             let s1b_proto = s1b::S1bProtocol::new(config.use_coset_pruning);
             solve_problem(code, config, Compose(s1a_proto, s1b_proto))
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s6" | "s6a" | "s6b" | "p0+s6" | "p0+s6a" | "p0+s6b" => {
+        "s6" | "s6a" | "s6b" | "p0+s6" | "p0+s6a" | "p0+s6b" => |code, config| {
             let proto =
                 s6::S6aProtocol::build(code, config.use_parity_cutoff, config.use_coset_pruning);
             solve_problem(code, config, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s7" | "s7a" | "p0+s7" | "p0+s7a" => solve_problem(code, config, s7::S7aProtocol),
+        "s7" | "s7a" | "p0+s7" | "p0+s7a" => |code, config| solve_problem(code, config, s7::S7aProtocol),
         #[cfg(not(feature = "lean_release"))]
-        "s2+s1a" | "p0+s2+s1a" => {
+        "s2+s1a" | "p0+s2+s1a" => |code, config| {
             let (s2_code, s2_proto) = s2::build_s2(code, config.use_coset_pruning);
             let s1a_proto = s1a::S1aProtocol::new(config.use_coset_pruning);
             solve_problem(&s2_code, config, Compose(s2_proto, s1a_proto))
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s2+s1a+s6" | "s2+s1a+s6a" | "p0+s2+s1a+s6" | "p0+s2+s1a+s6a" => {
+        "s2+s1a+s6" | "s2+s1a+s6a" | "p0+s2+s1a+s6" | "p0+s2+s1a+s6a" => |code, config| {
             let (s2_code, s2_proto) = s2::build_s2(code, config.use_coset_pruning);
             let s1a_proto = s1a::S1aProtocol::new(config.use_coset_pruning);
             let s6_proto = s6::S6aProtocol::build(
@@ -1364,29 +1383,29 @@ pub fn run_protocol_by_name(
                 config,
                 Compose(s2_proto, Compose(s6_proto, s1a_proto)),
             )
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s4a" | "p0+s4a" => {
+        "s4a" | "p0+s4a" => |code, config| {
             let proto = s4a_s5a::S4aProtocol::<false, false>::new(config.use_coset_pruning);
             solve_problem(code, config, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s4a+s5a" | "p0+s4a+s5a" => {
+        "s4a+s5a" | "p0+s4a+s5a" => |code, config| {
             let proto = s4a_s5a::S4aProtocol::<true, false>::new(config.use_coset_pruning);
             solve_problem(code, config, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "a3" | "a3-2" | "p0+a3" | "p0+a3-2" => {
+        "a3" | "a3-2" | "p0+a3" | "p0+a3-2" => |code, config| {
             let proto = a3::A3Protocol::<2>::build(code);
             solve_problem(code, config, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "a3-3" | "p0+a3-3" => {
+        "a3-3" | "p0+a3-3" => |code, config| {
             let proto = a3::A3Protocol::<3>::build(code);
             solve_problem(code, config, proto)
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "s2+s1a+s6+s4a+s5a" | "p0+s2+s1a+s6+s4a+s5a" => {
+        "s2+s1a+s6+s4a+s5a" | "p0+s2+s1a+s6+s4a+s5a" => |code, config| {
             let (s2_code, s2_proto) = s2::build_s2(code, config.use_coset_pruning);
             let s1a_proto = s1a::S1aProtocol::new(config.use_coset_pruning);
             let s6_proto = s6::S6aProtocol::build(
@@ -1400,8 +1419,8 @@ pub fn run_protocol_by_name(
                 config,
                 Compose(s2_proto, Compose(s6_proto, Compose(s1a_proto, s45_proto))),
             )
-        }
-        "p_search_w5" | "p_search_w5b" => {
+        },
+        "p_search_w5" | "p_search_w5b" => |code, config| {
             // Wave 5 / 5.5 full stack: `ENABLE_S11_W5 = true` via `S11W5Marker`,
             // Leaf-First Compose (Thm 20.2: A3-2 FIRST in pre_bound!),
             // S6b + A8-Ball + S3(strict) + S2 + S6a(tail-guard) + S1a(inc) + S11(W5.5)+S10+S9+S4a+S5a(DualCol k<=512) + A3-3(pre_dual<=5+post) + S7a!
@@ -1438,9 +1457,9 @@ pub fn run_protocol_by_name(
                     ),
                 ),
             )
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "p_search" | "psearch" | "p_search_w3e" | "p_search_w4" | "s2+s1a+s6+s4a+s5a+a3" => {
+        "p_search" | "psearch" | "p_search_w3e" | "p_search_w4" | "s2+s1a+s6+s4a+s5a+a3" => |code, config| {
             // Wave 3E full stack: S6b + A8 + S3(strict) + S2 + S6a + S1a + S11+S10+S9+S4a+S5a + A3-3 + S7a!
             // Clean Compose order (#62 §17.1 #5): s2 -> s6 -> a8 -> s1a -> s45 -> a3 -> s7
             let cfg = s11_config(config);
@@ -1469,9 +1488,9 @@ pub fn run_protocol_by_name(
                     ),
                 ),
             )
-        }
+        },
         #[cfg(not(feature = "lean_release"))]
-        "p_search+s1b" => {
+        "p_search+s1b" => |code, config| {
             let cfg = s11_config(config);
             let s3_code = s3::augment_s3_tier1(code, cfg.use_coset_pruning);
             let (s2_code, s2_proto) = s2::build_s2(&s3_code, cfg.use_coset_pruning);
@@ -1502,11 +1521,9 @@ pub fn run_protocol_by_name(
                     ),
                 ),
             )
-        }
-        _ => Err(format!(
-            "unknown protocol '{protocol_name}' (supported: P0, S11, S11b, S11+S10+S9, S11b+S10+S9, A8, A1a, A1b, S2, S3, S1a, S1b, S6, S6a, S6b, S4a, S4a+S5a, S7a, A3, A3-3, S2+S1a, S2+S1a+S6, S2+S1a+S6+S4a+S5a, P_search, P_search_w3e, P_search_w4, P_search+S1b, w6..w20)"
-        )),
-    }
+        },
+        _ => return Err(format!("unknown or unavailable protocol '{name}'")),
+    })
 }
 
 /// Addendum 7 (`#897`, `Theorem W20-A4.2`): Standalone `#[cold]` witness-preservation tracer.
@@ -1597,7 +1614,7 @@ pub fn trace_sector_problem_by_name(
             && cfg.cutoff > 0
             && !p1.stabilizers.is_empty()
         {
-            // Wave 5 `[CODE-W5-N2a]` (Astra `#147`-approved): exact O(|E_X| * cw_Z) sparse
+            // Exact O(|E_X| * cw_Z) sparse
             // column-incidence CSS orthogonality check replacing O(mx * mz * n / 64) dense loop
             // (`47s -> 0.2ms` on `code22_ok28800`, bit-exact identical to `H_X H_Z^T == 0 mod 2`).
             let mut hz_inc: Vec<Vec<usize>> = vec![Vec::new(); p1.n];

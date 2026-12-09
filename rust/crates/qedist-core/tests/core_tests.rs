@@ -7,6 +7,64 @@ use qedist_core::lp::lp_sector_problems;
 use qedist_core::symmetry::SymmetryOrbits;
 
 #[test]
+fn compact_lp_uses_defaults_only_for_missing_parameters() {
+    use serde_json::json;
+
+    let source = json!({"schema":"cssdist.lp.v1", "A":[[[[0,1],[1,1]]]]});
+    let default = CSSCode::from_json_str(&source.to_string()).unwrap();
+    assert_eq!((default.n, default.k), (2, 2));
+
+    let mut lifted = source.clone();
+    lifted["period"] = json!(7);
+    let code = CSSCode::from_json_str(&lifted.to_string()).unwrap();
+    assert_eq!((code.n, code.k), (14, 2));
+
+    for (key, value) in [
+        ("period", json!("7")),
+        ("period", json!(-7)),
+        ("period", json!(0)),
+        ("period", json!(null)),
+        ("period", json!(7.0)),
+        ("period", json!(u64::MAX)),
+        ("field", json!("4")),
+        ("field", json!(3)),
+        ("field", json!(null)),
+        ("check_basis", json!(false)),
+        ("check_basis", json!(null)),
+    ] {
+        let mut invalid = source.clone();
+        invalid[key] = value;
+        assert!(CSSCode::from_json_str(&invalid.to_string()).unwrap_err().contains(key));
+    }
+}
+
+#[test]
+fn physical_input_rejects_overflowing_lp_layout() {
+    let source = serde_json::json!({
+        "schema": "cssdist.code.v1", "n": 2, "hx": [], "hz": [],
+        "lp_layout": {"A_shape": [1, 2], "C_shape": [1, 1], "block_size": usize::MAX / 3 + 1}
+    });
+    assert!(CSSCode::from_json_str(&source.to_string()).unwrap_err().contains("layout"));
+}
+
+#[test]
+fn compact_and_physical_inputs_require_x_or_z_witness_keys() {
+    use serde_json::json;
+
+    for mut source in [
+        json!({"schema":"cssdist.lp.v1", "A":[[1,1]]}),
+        json!({"schema":"cssdist.code.v1", "n":2, "hx":[], "hz":[]}),
+    ] {
+        for invalid in [json!({"x":[]}), json!({"X":[], "Y":[]}), json!([[],[]]), json!(null)] {
+            source["witnesses"] = invalid;
+            assert!(CSSCode::from_json_str(&source.to_string()).unwrap_err().contains("witnesses"));
+        }
+        source["witnesses"] = json!({"Z":[], "X":[]});
+        CSSCode::from_json_str(&source.to_string()).unwrap();
+    }
+}
+
+#[test]
 fn steane_7_1_3_properties() {
     let hx = vec![
         vec![0, 2, 4, 6],
@@ -241,8 +299,8 @@ fn w26_sym_canon_recovers_stripped_scrambled_and_private_masked_symmetries() {
         .as_ref()
         .is_some_and(|tau| verify_sector_exchange(&steane_asym, tau)));
 
-    // 2. High-rank (`rank = 31 > 15`) Astra private-qubit cycle counterexample (`L = 16`, `n = 352`)
-    //    with deleted redundant check `b_0` in Z (`31` rows vs `32` in X).
+    // The rank-31 private-qubit cycle has one redundant check
+    // removed in Z (31 rows in Z and 32 in X).
     let l = 16usize;
     let n = 8 * l + 14 * l; // 352 qubits
     let mut hx_ring: Vec<Vec<usize>> = Vec::with_capacity(2 * l);
@@ -266,7 +324,7 @@ fn w26_sym_canon_recovers_stripped_scrambled_and_private_masked_symmetries() {
     }
     let hz_ring: Vec<Vec<usize>> = hx_ring[1..].to_vec();
     let ring_code = CSSCode::from_sparse(
-        Some("astra_ring_l16".into()),
+        Some("private_qubit_ring_l16".into()),
         n,
         &hx_ring,
         &hz_ring,
@@ -303,7 +361,7 @@ fn w26_sym_canon_recovers_stripped_scrambled_and_private_masked_symmetries() {
     // same_span == true) and is byte-identical idempotent on an already G-invariant presentation!
     let mut ring_with_gens = ring_code.clone();
     ring_with_gens.symmetry_generators = disc_on_1.generators.clone();
-    // Append the exact cyclic ring shift of `astra_ring_l16` alongside the >200 discovered twin fixers
+    // Append the exact cyclic ring shift of `private_qubit_ring_l16` alongside the >200 discovered twin fixers
     // (BSGS `max_refine_nodes=2048` exhausts on the 256 private-twin levels before level 0).
     let mut ring_shift: Vec<usize> = (0..n).collect();
     for i in 0..l {

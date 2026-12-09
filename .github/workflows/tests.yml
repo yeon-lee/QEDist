@@ -47,3 +47,30 @@ jobs:
           qedist certify-circuit "$GITHUB_WORKSPACE/examples/circuit_three_fault_chain.json" --cutoff 2 --window-search 1 --out circuit-run
           qedist export circuit-run --output circuit.tar.gz
           qedist audit-bundle circuit.tar.gz
+  rust:
+    name: Rust workspace (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Test the workspace from the repository root
+        run: cargo +stable test --workspace --locked --manifest-path rust/Cargo.toml
+      - name: Build the release CLI
+        working-directory: rust
+        run: cargo +stable build --release --locked --bin qedist-cli
+      - name: Verify the documented BB144 example
+        run: |
+          ./rust/target/release/qedist-cli certify examples/symmetry/bb144.json \
+            --protocol w30-auto --exact --threads 4 --json > "$RUNNER_TEMP/bb144.json"
+          python3 - "$RUNNER_TEMP/bb144.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              result = json.load(stream)
+          assert result["distance_scope"] == "code"
+          assert result["exact_distance"] == 12 and result["witness_verified"]
+          PY

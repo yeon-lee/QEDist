@@ -1,13 +1,12 @@
 //! Wave 33 `W33-K1` (`--w33-v4-d2d4` / `+w33v4d2d4`): Width-Adaptive `EVEX-256` / `ZMM-512`
-//! Register-Resident `D2` & `D4` Bitboard Kernels (`0.000%` node drift, Dual-ISA pure!).
+//! Register-resident `D2` and `D4` bitboard kernels.
 //!
-//! ## Ice Lake Microarchitectural Law (`turnkey_spec_w33_kernel.md`)
-//! - **`W <= 16` (`13/15` Stage-3 codes: `n <= 1024`):** Emits **100% 256-bit EVEX (`__m256i` across
-//!   32 `ymm0..ymm31` regs, ZERO 512-bit `__m512i` instructions!)** -> stays in **License 0 full
-//!   turbo clock** while unlocking 1-cycle `_mm256_popcnt_epi64`, 3-input `_mm256_ternarylogic_epi64`,
-//!   `_mm256_permutex2var_epi64`, `_mm256_rorv_epi64`, and `_mm256_test_epi64_mask`!
-//! - **`W > 16` (`pk_b3_1270` `NW=20/DW=24`, `bb_2880_w6` `NW=45/DW=48`):** Emits full **512-bit
-//!   ZMM (`__m512i`)** with tail-masked `_mm512_maskz_loadu_epi64` / `_mm512_mask_storeu_epi64`.
+//! ## SIMD width selection
+//! - For `W <= 16`, the EVEX path uses 256-bit operations, including
+//!   `_mm256_popcnt_epi64`, `_mm256_ternarylogic_epi64`,
+//!   `_mm256_permutex2var_epi64`, `_mm256_rorv_epi64`, and `_mm256_test_epi64_mask`.
+//! - For `W > 16`, the implementation uses 512-bit
+//!   ZMM registers with tail-masked loads and stores.
 //! - **Portable `x86_64-v3` musl builds:** `0/0/0/0` forbidden AVX-512 instructions (all `v4`
 //!   intrinsics strictly gated behind compile-time 5-feature `avx512f+vl+bw+dq+vpopcntdq` `#[cfg]`,
 //!   zero `_pext_u64`/`_pdep_u64`).

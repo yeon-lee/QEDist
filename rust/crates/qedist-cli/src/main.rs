@@ -35,7 +35,7 @@ use qedist_core::symmetry::{parse_symmetry_text, validate_generators};
 use qedist_engine::protocols::trace_sector_problem_by_name;
 use qedist_engine::{
     detect_isa_level, probe_sector_problem_by_name, run_sector_problem_by_name,
-    try_solve_bz_with_isa_and_shard, Checkpoint, CheckpointHandle, CodeFingerprint, FractionalMode,
+    try_solve_bz_until, Checkpoint, CheckpointHandle, CodeFingerprint, FractionalMode,
     IsaLevel, PrepCacheManifest, SearchResult, SearchStatus, SolverConfig, SolverStats,
     StragglerConfig, TierConfig, TierDecision, TierLevel, TierMode, W6Flags, DEFAULT_BZ_MAX_EVALS,
 };
@@ -342,6 +342,8 @@ struct ExchangePlanBinding {
 
 #[derive(Serialize)]
 struct CertifyOutput {
+    solver_version: &'static str,
+    matrix_sha256: String,
     code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     code_path: Option<String>,
@@ -351,7 +353,17 @@ struct CertifyOutput {
     effective_cutoff: usize,
     sector: String,
     distance_scope: &'static str,
+    coverage_scope: &'static str,
+    sectors_planned: Vec<String>,
     sectors_searched: Vec<String>,
+    sectors_completed: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sectors_inherited: Vec<String>,
+    result_method: &'static str,
+    last_excluded_cutoff: Option<usize>,
+    distance_lower_bound: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_reason: Option<&'static str>,
     symmetry: bool,
     profile: String,
     protocol: String,
@@ -413,22 +425,24 @@ fn print_usage() {
          qedist-cli certify <code.json> [--exact | --cutoff <W>] [OPTIONS]\n  \
          qedist-cli certify --hx <hx.mtx> --hz <hz.mtx> [--exact | --cutoff <W>] [OPTIONS]\n  \
          qedist-cli inspect <code.json> [--profile css|lp] [--discover-symmetry]\n\n\
+         Use both or auto for a whole-code search. A verified X/Z exchange can cover both sectors.\n\
+         A shard or interrupted run may return only a bound.\n\n\
          Options:\n  \
            --version, -V               Print the Rust CLI version\n  \
            --period <P>                Cyclic block length for sparse matrix inputs (default: 1)\n  \
-           --cutoff <W>                Exclude nontrivial logicals up to weight W\n  \
-           --exact                     Increment cutoff 1,2,... until exact distance witness is found\n  \
+           --cutoff <W>                Search for a nontrivial logical of weight at most W\n  \
+           --exact                     Increase the cutoff until the selected distance is certified or the search stops\n  \
            --sector <z|x|both|auto>    Distance of one sector, or the whole code with both/auto (default: auto)\n  \
            --profile <css|lp>          Search profile (default: css)\n  \
            --protocol <NAME>           Default P0. Options include w30-auto, P_alg, P_best and +A2/+A5/+A6\n  \
            --threads <N>               Worker threads (default: 1)\n  \
            --symmetry <auto|auto-discover|none|FILE> Symmetry mode or .symmetry file (default: auto)\n  \
-           --no-symmetry               Disable all symmetry reductions (bypasses A2)\n  \
+           --no-symmetry               Disable symmetry reduction\n  \
            --timeout <SEC>             Wall-clock time limit in seconds (alias: --time-limit)\n  \
            --node-cap <N>              Max DFS nodes per subproblem\n  \
            --no-coset-pruning          Disable stabilizer coset-overlap pruning\n  \
            --no-parity                 Disable even-kernel parity cutoff reduction\n  \
-           --no-proposed-additions     Disable parent-bound proposed-addition pruning\n  \
+           --no-proposed-additions     Skip the bound that tests a proposed qubit before branching\n  \
            --fractional <off|uniform|2|4> Fractional odd-check packing mode (default: 2)\n  \
            --repair-depth <D>          Tie-breaking repair check depth (default: 8)\n  \
            --even-repairs <C>          Even-check repair cap (default: 4)\n  \
@@ -436,32 +450,39 @@ fn print_usage() {
            --shard <i/M>               Deterministic round-robin frontier shard i of M (0 <= i < M)\n  \
            --checkpoint <FILE>         Save completed work for a fixed cutoff\n  \
            --resume <FILE>             Resume from that checkpoint at the same cutoff\n  \
-           --frontier-ckpt-out <FILE>  Save the remaining frontier once, then exit\n  \
+           --frontier-ckpt-out <FILE>  Save the pending search tasks once, then exit\n  \
            --frontier-ckpt-secs <N>    Request a snapshot after N seconds with --frontier-ckpt-out\n  \
            --resume-frontier <FILE>    Continue a saved frontier (use a different path for the next snapshot)\n  \
-           --heartbeat <SEC>           Flushed stderr progress interval in seconds (default: 300, 0=off)\n  \
-           --trace-witness <SPEC>      Addendum 7 read-only witness-preservation trace (indices or @file)\n  \
-           --tier <off|auto|0|1|2>     Wave W34+ 3-tier cost-aware escalation (default: off)\n  \
-           --probe-secs <SEC>          Online Knuth probe wall cap for --tier auto (default: 15)\n  \
-           --prep-cache <PATH>         Shared code_prep.bin disk/mmap cache path\n  \
-           --prep-only                 Build & save code_prep.bin once per code and exit 0\n  \
-           --straggler-escalate        Enable per-subtree dynamic straggler escalation\n  \
-           --straggler-nodes <N>       Task-local node threshold for straggler peel (default: 250000)\n  \
-           --w35-cleanstrip            Enable Wave-9/10 CleanStrip-Dual Q12 V/H/HThin/HRem anchor split\n  \
-           --cleanstrip-sector <MODE>  CleanStrip sector dispatch mode (auto|v|h|hthin|hrem|off)\n  \
-           --w35-spd60                 Enable Wave-10 Q=60 u8 Deep-SPD + M1(1b) mid-tree dual\n  \
-           --w35-box-dual              Enable Wave-10.2 C19-BF-DSIMPLEX + RC-Cascade dual\n  \
-           --w35-coker60               Enable Wave-10.2b NEON19 Q=60 Coker (EXACT-D/PEEL/S3/FiberDual/MB)\n  \
-           --w35-rc-cascade            Enable Wave-10.2b Full-Code RC-WRREF + Q=1024 Bridge + RC-Branch\n  \
-           --w35-sib-fwd               Enable Wave-10.2b Pillar C worker-only NEON-C19-SIBLING-FWD\n  \
-           --w35-bd512                 Enable Wave-12B Offline-Mined 512-Lane SIMD BoxDual/CG/StabCap bank\n  \
-           --dump-s18-survivors <PATH> Dump reservoir-sampled PostS18 survivors to W35SURV1 binary file\n  \
-           --dump-s18-max <N>          Max survivors retained in --dump-s18-survivors (default: 8192)\n  \
-           --mine-box-dual512 <PATH>   With --prep-only --prep-cache, mine W35BD512 bank from W35SURV1 traces\n  \
-           --w35-orbit-parity          Enable Wave-12C NEON-W12-ORBIT-PARITY (<0.2-1.5 us G-equivariant dual)\n  \
-           --mine-orbit-parity         With --prep-only --prep-cache, mine W35ORB01 OrbitParityBank section\n  \
+           --heartbeat <SEC>           Print progress to stderr every SEC seconds (default: 300, 0 disables)\n  \
+           --trace-witness <SPEC>      Trace the search decisions for a supplied witness (indices or @file)\n  \
+           --tier <off|auto|0|1|2>     Choose a pruning tier, or estimate one from search cost (default: off)\n  \
+           --probe-secs <SEC>          Time limit for estimating search cost with --tier auto (default: 15 s)\n  \
+           --prep-cache <PATH>         Path to a shared cache of precomputed bounds\n  \
+           --prep-only                 Save precomputed data to --prep-cache and exit\n  \
+           --straggler-escalate        Apply stronger pruning to long-running subtrees\n  \
+           --straggler-nodes <N>       Nodes per task before stronger pruning is tried (default: 250000)\n  \
+           --w35-cleanstrip            Split eligible toroidal search tasks using logical strip supports\n  \
+           --cleanstrip-sector <MODE>  Search all strip sectors (auto), one (v|h|hthin|hrem), or disable (off)\n  \
+           --w35-spd60                 Use weighted checks to bound the additional support needed\n  \
+           --w35-box-dual              Use signed check weights to bound the remaining search\n  \
+           --w35-coker60               Use parity constraints on the residual syndrome to rule out branches\n  \
+           --w35-rc-cascade            Use reduced costs to restrict qubit choices and guide branching\n  \
+           --w35-sib-fwd               Reuse bounds to skip infeasible sibling branches\n  \
+           --w35-bd512                 Evaluate a batch of precomputed dual bounds\n  \
+           --dump-s18-survivors <PATH> Save a sample of surviving search nodes for --mine-box-dual512\n  \
+           --dump-s18-max <N>          Maximum number of sampled nodes to save (default: 8192)\n  \
+           --mine-box-dual512 <PATH>   Build cached dual bounds from sampled nodes (requires --prep-only and --prep-cache)\n  \
+           --w35-orbit-parity          Use parity across symmetry orbits to bound the remaining weight\n  \
+           --mine-orbit-parity         Build cached orbit-parity bounds (requires --prep-only and --prep-cache)\n  \
            --json                      Emit machine-readable JSON output"
     );
+}
+
+fn validate_profile(profile: &str) -> Result<(), String> {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "css" | "weighted8192" | "lp" | "lpblocks8192" => Ok(()),
+        _ => Err(format!("unknown profile '{profile}', expected 'css' or 'lp'")),
+    }
 }
 
 fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -494,6 +515,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             }
             idx += 1;
         }
+        validate_profile(&profile)?;
         return Ok(Command::Inspect(InspectArgs {
             code_path: code_path.ok_or("inspect requires a code file path")?,
             profile,
@@ -965,6 +987,26 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         cfg.protocol.push_str("+w33v3fast");
     }
 
+    validate_profile(&cfg.profile)?;
+    if cfg.protocol.split('+').any(|token| token.trim().is_empty()) {
+        return Err("empty protocol name or modifier".into());
+    }
+    let plan = parse_protocol_plan(&cfg.protocol, &cfg.symmetry, true);
+    qedist_engine::protocols::validate_protocol_name(&plan.inner)?;
+    if cfg.code_path.is_some() && (cfg.hx_mtx.is_some() || cfg.hz_mtx.is_some()) {
+        return Err("choose either a code JSON path or the --hx/--hz matrix pair".into());
+    }
+    if cfg.exact_search && cfg.cutoff.is_some() {
+        return Err("--exact and --cutoff select different search modes; choose one".into());
+    }
+    if cfg.cutoff == Some(0) {
+        return Err("--cutoff must be >= 1".into());
+    }
+    if !cfg.timeout_secs.is_finite() || cfg.timeout_secs < 0.0
+        || !cfg.probe_secs.is_finite() || cfg.probe_secs <= 0.0
+    {
+        return Err("--timeout must be finite and nonnegative; --probe-secs must be finite and positive".into());
+    }
     if cfg.code_path.is_none() && (cfg.hx_mtx.is_none() || cfg.hz_mtx.is_none()) {
         return Err("specify a code JSON path or both --hx and --hz .mtx paths".into());
     }
@@ -1248,11 +1290,13 @@ fn solve_one_task(
     plan: &ProtocolPlan,
     solver_cfg: &SolverConfig,
 ) -> Result<SearchResult, String> {
+    let task_start = Instant::now();
     // Protocol A6 (Exact Quantum CSS Brouwer-Zimmermann / Gray-Code) fast path when profitable
     // and `anchor_site == 0` (whole sectors, HGP constituents, A5a stripes, LP stripes).
-    // `#65` #1: Gate A6 identically across standalone sharded parents (`shard_total > 1`)
+    // Gate A6 identically across standalone sharded parents (`shard_total > 1`)
     // and resumed children so multi-sector `t_idx > rti` always shares one common DFS frontier!
     if plan.enable_a6
+        && solver_cfg.node_cap == u64::MAX
         && solver_cfg.checkpoint.is_none()
         && solver_cfg.shard_total.is_none_or(|st| st <= 1)
         && solver_cfg.resume_frontier_path.is_none()
@@ -1263,7 +1307,10 @@ fn solve_one_task(
         && task.problem.anchor_site == 0
     {
         let shard = solver_cfg.shard_index.zip(solver_cfg.shard_total);
-        if let Some(bz_res) = try_solve_bz_with_isa_and_shard(
+        let deadline = std::time::Duration::try_from_secs_f64(solver_cfg.time_limit_secs)
+            .ok()
+            .and_then(|duration| task_start.checked_add(duration));
+        if let Some(bz_res) = try_solve_bz_until(
             &task.problem,
             solver_cfg.cutoff,
             solver_cfg.use_parity_cutoff,
@@ -1272,17 +1319,19 @@ fn solve_one_task(
             solver_cfg.force_isa,
             shard,
             solver_cfg.w6.w27_p3e_bz,
+            deadline,
         )? {
             return Ok(bz_res);
         }
+        let mut dfs_cfg = solver_cfg.clone();
+        dfs_cfg.time_limit_secs = (solver_cfg.time_limit_secs - task_start.elapsed().as_secs_f64()).max(0.0);
+        return run_sector_problem_by_name(&plan.inner, &task.problem, &dfs_cfg);
     }
     run_sector_problem_by_name(&plan.inner, &task.problem, solver_cfg)
 }
 
-/// Resolve effective Wave-9 `CleanStrip-Dual` sector dispatch mode (`turnkey_w9_cleanstrip_dual.md` §6):
-/// - Explicit `--cleanstrip-sector off` always disables CleanStrip, even if `+w35cleanstrip` is in the protocol.
-/// - Explicit `--cleanstrip-sector auto|v|h` enables CleanStrip and selects that mode.
-/// - `+w35cleanstrip` or `--w35-cleanstrip` without an explicit sector override selects `Auto`.
+/// An explicit --cleanstrip-sector overrides the protocol. Without an override,
+/// enabling the split selects all strip sectors (Auto).
 fn resolve_cleanstrip_mode(
     args: &CertifyArgs,
     plan_inner: &str,
@@ -1356,12 +1405,21 @@ fn lift_and_verify_witness(
     };
     if !code.verify_witness_support_within_cutoff(&sup, task.problem.sector, cutoff) {
         return Err(format!(
-            "CRITICAL: internal witness (weight {}, cutoff {}) failed exact CSS verification",
+            "internal witness (weight {}, cutoff {}) failed exact CSS verification",
             sup.len(),
             cutoff
         ));
     }
     Ok((sup, task.problem.sector))
+}
+
+fn check_distance_bounds(lower: Option<usize>, upper: Option<usize>) -> Result<(), String> {
+    if let (Some(lo), Some(hi)) = (lower, upper) {
+        if lo > hi {
+            return Err(format!("inconsistent distance bounds: certified lower bound {lo} exceeds upper bound {hi}"));
+        }
+    }
+    Ok(())
 }
 
 fn certify_css_exact_distance(
@@ -1375,12 +1433,22 @@ fn certify_css_exact_distance(
     let w = witness_weight?;
     if (exact_search && cutoff.is_none() && !sharded && !resumed)
         || w == 1
-        || certified_lower_bound.is_some_and(|lb| lb >= w)
+        || certified_lower_bound == Some(w)
     {
         Some(w)
     } else {
         None
     }
+}
+
+#[derive(Default)]
+struct CutoffExecution {
+    started: Vec<String>,
+    completed: Vec<String>,
+    inherited: Vec<String>,
+    stop_reason: Option<&'static str>,
+    checkpoint_remaining_tasks: Option<u64>,
+    verified_upper: Option<usize>,
 }
 
 fn run_single_cutoff(
@@ -1455,6 +1523,7 @@ fn run_single_cutoff_with_exchange_and_chain(
         total_start,
         exchange_binding,
         shard_chain_out,
+        &mut CutoffExecution::default(),
     )
 }
 
@@ -1472,6 +1541,7 @@ fn run_single_cutoff_with_orig_and_chain(
     total_start: Instant,
     exchange_binding: Option<&ExchangePlanBinding>,
     shard_chain_out: Option<&mut Vec<(usize, usize)>>,
+    execution: &mut CutoffExecution,
 ) -> Result<(SearchStatus, usize, bool, SolverStats, u64, u64, Option<(Vec<usize>, Sector)>), String> {
     run_single_cutoff_with_certifier_orig_and_exchange(
         orig_code,
@@ -1486,6 +1556,7 @@ fn run_single_cutoff_with_orig_and_chain(
         total_start,
         exchange_binding,
         shard_chain_out,
+        execution,
         qedist_engine::protocols::certify_cleanstrip_for_protocol,
     )
 }
@@ -1596,8 +1667,7 @@ fn bind_plan_with_orig_code_and_policy(
     pbuf.push(0);
     pbuf.extend_from_slice(format!("{:?}", base_w6_global).as_bytes());
     pbuf.push(0);
-    // Bind BOTH original physical matrices (`orig_code`) AND active transformed matrices (`code`)
-    // per Astra `#249` #4 so cross-transform resume is rejected before any task skip/early return!
+    // Bind both the input and transformed matrices so a checkpoint cannot resume under a different transform.
     for bound_code in [orig_code, code] {
         pbuf.extend_from_slice(&(bound_code.n as u64).to_le_bytes());
         pbuf.extend_from_slice(&(bound_code.hx.len() as u64).to_le_bytes());
@@ -1771,6 +1841,7 @@ where
         total_start,
         exchange_binding,
         shard_chain_out,
+        &mut CutoffExecution::default(),
         certifier,
     )
 }
@@ -1789,6 +1860,7 @@ fn run_single_cutoff_with_certifier_orig_and_exchange<F>(
     total_start: Instant,
     exchange_binding: Option<&ExchangePlanBinding>,
     shard_chain_out: Option<&mut Vec<(usize, usize)>>,
+    execution: &mut CutoffExecution,
     mut certifier: F,
 ) -> Result<(SearchStatus, usize, bool, SolverStats, u64, u64, Option<(Vec<usize>, Sector)>), String>
 where
@@ -1807,6 +1879,7 @@ where
     };
     use qedist_engine::state::CleanStripSector;
 
+    *execution = CutoffExecution::default();
     let mut agg_stats = SolverStats::default();
     let mut effective_cutoff = cutoff;
     let mut any_kernel_even = false;
@@ -1842,9 +1915,8 @@ where
         base_w6_global.w35_cleanstrip = true;
     }
 
-    // `#61` HIGH #3/#4 + Astra `#107`/`#147` policy seal: compute versioned plan + complete campaign
-    // scope digest BEFORE route promotion and resume admission so `QDFRNT02`, `QDCSTR02`, and
-    // `BindKey` all bind requested/resolved CleanStrip campaign scope, full-width options, and lifts!
+    // Record the plan and campaign scope before selecting the route. Both checkpoint
+    // formats and the bind key must include the requested scope, options, and lifts.
     let mut frontier_plan_sha256: [u8; 32] = if args.frontier_ckpt_secs > 0
         || args.resume_frontier_path.is_some()
         || ckpt_arc.is_some()
@@ -1887,9 +1959,8 @@ where
         [0u8; 32]
     };
 
-    // Wave 36 `[CODE-W3A-1]` + Astra `#107` seal: resolve single-campaign 2-sector `CleanStrip V/H`
-    // + `W35ORB01` algebraic auto-promotion BEFORE resume validation so same-policy resume of a
-    // promoted `QDCSTR02` or ordinary-stripe `QDFRNT02` matches the exact resolved route & bank IDs!
+    // Resolve the strip partition and orbit-parity bank before validating a resume,
+    // so both ordinary and split checkpoints match the route that produced them.
     let mut anchor_certs: Vec<Option<qedist_engine::protocols::CleanStripTaskCert>> =
         vec![None; tasks.len()];
     let mut auto_orb_wires: Vec<Option<Arc<(u8, Vec<u8>)>>> = vec![None; tasks.len()];
@@ -2070,7 +2141,7 @@ where
 
     let anchor_plan: &ProtocolPlan = auto_orb_plan_owned.as_ref().unwrap_or(plan);
 
-    // `#153` Fix #3: Pre-certify all anchor tasks ONCE up front before executing any stripe tasks.
+    // Certify all anchor tasks once before executing any stripe tasks.
     // Fails fast when explicit `v|h` has zero/uncertified anchors (saving stripe CPU) AND avoids
     // false errors when resuming a post-anchor stripe checkpoint (`t_idx > anchor_idx`)!
     if cleanstrip_mode != CleanStripSector::Off && auto_orb_plan_owned.is_none() {
@@ -2149,10 +2220,8 @@ where
         }
     }
 
-    // Wave-6 `CODE-W6-SEAL0` P0 fix (Astra `#201/#206` release blocker):
-    // Validate the loaded resume artifact (`QDFRNT02` OR `QDCSTR02`) against the full campaign
-    // manifest, saved task CSR, protocol, raw/effective cutoff, and CleanStrip identity BEFORE
-    // skipping ANY earlier task `0..rti` or entering any parity-zero / root-empty / timeout path!
+    // Before skipping earlier tasks or taking an early exit, verify the checkpoint against the
+    // campaign, saved task matrix, protocol, requested and effective cutoffs, and strip partition.
     if let Some(ref rl) = resume_loaded {
         let rti = rl.task_index();
         let target_task = &tasks[rti];
@@ -2301,12 +2370,8 @@ where
         }
     }
 
-    // Wave-6 `CODE-W6-N5a`: Zero-waste deterministic sector ordering on plain, uncheckpointed,
-    // unsharded, non-exchanged both-sector runs (Astra `#206` guardrails).
-    // When both X and Z tasks are present and Z has a strictly lighter physical upper-bound
-    // witness (`ub_z < ub_x`), execute Z's tasks before X's tasks so an asymmetric `d_Z < d_X`
-    // witness closes immediately without wasting an X exclusion and with ZERO restart overhead
-    // (`ΔN = 0`) on exclusions. Overall `Excluded` still requires 100% of all tasks.
+    // For a fresh, unsharded search over both sectors without sector exchange, try Z first
+    // if its known physical witness is lighter. An exclusion still requires every task.
     let has_x_task = tasks.iter().any(|t| t.problem.sector == Sector::X);
     let has_z_task = tasks.iter().any(|t| t.problem.sector == Sector::Z);
     let enable_xz_reorder = has_x_task
@@ -2331,6 +2396,7 @@ where
             .upper_witness(Sector::Z)
             .map(|v| v.weight())
             .unwrap_or(usize::MAX);
+        execution.verified_upper = [ub_x, ub_z].into_iter().filter(|&w| w < usize::MAX).min();
         if ub_z < ub_x {
             let mut ord = Vec::with_capacity(tasks.len());
             for (i, t) in tasks.iter().enumerate() {
@@ -2355,10 +2421,12 @@ where
         let task = &tasks[t_idx];
         if let Some(ref rl) = resume_loaded {
             if t_idx < rl.task_index() {
+                execution.inherited.push(task.problem.label.clone());
                 continue;
             }
         }
         if ckpt_arc.is_some() && qedist_engine::checkpoint::eviction::requested() {
+            execution.stop_reason = Some("interrupted");
             return Ok((
                 SearchStatus::Incomplete,
                 effective_cutoff,
@@ -2372,6 +2440,7 @@ where
         let elapsed = total_start.elapsed().as_secs_f64();
         let remaining = (args.timeout_secs - elapsed).max(0.0);
         if remaining <= 0.0 {
+            execution.stop_reason = Some("timeout");
             return Ok((
                 SearchStatus::Incomplete,
                 effective_cutoff,
@@ -2383,7 +2452,7 @@ where
             ));
         }
 
-        // `#61` CRITICAL #1: for fresh tasks AFTER a resumed checkpoint task (`t_idx > rti`),
+        // For fresh tasks after a resumed checkpoint task (`t_idx > rti`),
         // pass the ordered `shard_chain = parent.shard_chain + [(c_si, c_st)]` so `parallel.rs`
         // reproduces the parent's level-0 frontier and applies each shard slice sequentially!
         let mut eff_shard_chain: Vec<(usize, usize)> = Vec::new();
@@ -2399,7 +2468,7 @@ where
                 }
             }
         }
-        // Multi-sector guard (`#task-963` P1): attach `prep_cache_path` ONLY to the primary
+        // Multi-sector guard: attach `prep_cache_path` ONLY to the primary
         // (largest) sector task matching the `--prep-only` artifact so secondary sectors / tiny
         // A5 stripes never fail on a primary-sector fingerprint mismatch.
         let primary_task_idx = tasks
@@ -2418,12 +2487,11 @@ where
         let base_w6 = base_w6_global;
         let css_side = qedist_engine::protocols::css_side_for_sector(task.problem.sector);
 
-        // Wave-9 `CleanStrip-Dual` ordered anchor split (`turnkey_w9_cleanstrip_dual.md` §6):
-        // Preserve `AnchorStripe` task order & IDs; expand ONLY certified anchor tasks (`anchor_site > 0`).
+        // Keep the anchor/stripe task order and IDs. Only certified anchor tasks can be split.
         let anchor_cert = anchor_certs[t_idx];
 
         if let Some(cert) = anchor_cert {
-            // Reject legacy unbound QDFRNT02 resume on a split CleanStrip anchor (`#144` §6).
+            // Reject legacy unbound QDFRNT02 resume on a split CleanStrip anchor.
             if matches!(
                 &resume_loaded,
                 Some(LoadedResumeArtifact::LegacyV2 { task_index, .. }) if *task_index == t_idx
@@ -2489,9 +2557,8 @@ where
 
             let children: Vec<CleanStripSector> = match cleanstrip_mode {
                 CleanStripSector::Auto => {
-                    // Wave-11 (`#240`/`#243`): default Auto to 2-way `[V, H]` (`D+(2,2)` zero-split
-                    // stays active in `SecH` on `bb_2304_w6`), eliminating the `+48%` 3-way CPU
-                    // regression while still resuming any explicit 3-way `QDCSTR02` (`sector` 3|4)!
+                    // Auto starts with two sectors, V and H. A resumed three-way checkpoint
+                    // retains its HThin/HRem partition.
                     let use_three_way = cert.has_thin_split
                         && resumed_bundle_for_task.as_ref().is_some_and(|b| {
                             b.identity.resolved_sector == 3 || b.identity.resolved_sector == 4
@@ -2530,6 +2597,7 @@ where
             let single_child = children.len() == 1;
             for sec in children {
                 if ckpt_arc.is_some() && qedist_engine::checkpoint::eviction::requested() {
+                    execution.stop_reason = Some("interrupted");
                     return Ok((
                         SearchStatus::Incomplete,
                         effective_cutoff,
@@ -2542,6 +2610,7 @@ where
                 }
                 let child_remaining = (args.timeout_secs - total_start.elapsed().as_secs_f64()).max(0.0);
                 if child_remaining <= 0.0 {
+                    execution.stop_reason = Some("timeout");
                     return Ok((
                         SearchStatus::Incomplete,
                         effective_cutoff,
@@ -2601,7 +2670,7 @@ where
                     StagingFileGuard(None)
                 };
 
-                // `#153` Fix #4: Subtract elapsed wall seconds across V -> H so `--frontier-ckpt-secs`
+                // Subtract elapsed wall seconds across V -> H so `--frontier-ckpt-secs`
                 // fires before `--timeout` even when V consumes a large fraction of the wall budget!
                 let child_frontier_ckpt_secs = if args.frontier_ckpt_secs > 0 {
                     args.frontier_ckpt_secs
@@ -2652,7 +2721,12 @@ where
                     ..SolverConfig::default()
                 };
 
+                if execution.started.last() != Some(&task.problem.label) {
+                    execution.started.push(task.problem.label.clone());
+                }
                 let res = solve_one_task(task, anchor_plan, &child_cfg)?;
+                execution.stop_reason = res.stop_reason;
+                execution.checkpoint_remaining_tasks = res.checkpoint_remaining_tasks;
                 agg_stats.merge(&res.stats);
                 agg_completed_frontier += res.completed_frontier_tasks;
                 agg_total_frontier += res.total_frontier_tasks;
@@ -2722,7 +2796,7 @@ where
                             any_kernel_even,
                             agg_stats,
                             agg_completed_frontier,
-                            res.total_frontier_tasks,
+                            agg_total_frontier,
                             None,
                         ));
                     }
@@ -2741,6 +2815,7 @@ where
                     }
                 }
             }
+            execution.completed.push(task.problem.label.clone());
             continue;
         }
 
@@ -2814,7 +2889,10 @@ where
             ..SolverConfig::default()
         };
 
+        execution.started.push(task.problem.label.clone());
         let res = solve_one_task(task, plan, &solver_cfg)?;
+        execution.stop_reason = res.stop_reason;
+        execution.checkpoint_remaining_tasks = res.checkpoint_remaining_tasks;
         agg_stats.merge(&res.stats);
         agg_completed_frontier += res.completed_frontier_tasks;
         agg_total_frontier += res.total_frontier_tasks;
@@ -2849,18 +2927,18 @@ where
                 ));
             }
             SearchStatus::Checkpointed => {
-                // Report exact serialized remainder count of the checkpointed task (`#61` HIGH #4).
                 return Ok((
                     SearchStatus::Checkpointed,
                     effective_cutoff,
                     any_kernel_even,
                     agg_stats,
                     agg_completed_frontier,
-                    res.total_frontier_tasks,
+                    agg_total_frontier,
                     None,
                 ));
             }
             SearchStatus::Excluded => {
+                execution.completed.push(task.problem.label.clone());
                 if let Some(floor) = res.certified_exclusion_floor() {
                     let css_side = floor.css_side();
                     if (css_side as usize) < certified_floors.len()
@@ -2974,15 +3052,13 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
     let plan = parse_protocol_plan(&args.protocol, &args.symmetry, use_symmetry);
 
     // Protocol A2 (automatic Tanner-graph automorphism & sector-exchange discovery).
-    // Strictly bypassed under `--no-symmetry` or when `A5b` HGP Künneth solves directly (`#87` #1).
+    // Strictly bypassed under `--no-symmetry` or when `A5b` HGP Künneth solves directly.
     let prof_is_lp = matches!(
         args.profile.trim().to_ascii_lowercase().as_str(),
         "lp" | "lpblocks8192"
     );
-    // Wave-7 `CODE-W7-D3-1a` (`CANON-LOCAL-SPAN`) + `CODE-W7-D3-1b` (`MP-SPARSIFY`): verified
-    // span-preserving CSS basis canonicalization (Astra `#249`: both-way GF(2) span check,
-    // `orig_code` retained for all witness verifications, `orig_code` + `basis_transform_tag` +
-    // transformed `code` bound into `W7-CANON-POLICY-V5` BindKey).
+    // Accept a CSS basis change only after verifying equality of both row spaces.
+    // Validate witnesses against the input code and bind the transformation to the checkpoint.
     let (mut code, basis_transform_meta) = if !prof_is_lp {
         basis_canon::canonicalize_css_basis(&orig_code)
     } else {
@@ -3003,8 +3079,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             ))
         }
     };
-    // `CODE-W5-AM3a`: Matrix-only disjoint dual-logical lower bound certificate (`< 5 ms` O(|E|)
-    // fast bailout on non-matching codes; strictly skipped for prep/trace/ckpt/shard/node-cap/LP/single-cleanstrip).
+    // Try a bound from disjoint dual logicals when the search covers the required scope.
     let allow_am3a = !args.prep_only
         && args.trace_witness.is_none()
         && args.resume_frontier_path.is_none()
@@ -3163,8 +3238,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         auto_cfg.clock_free = clock_free_sym;
         if let Some(ref flags) = parsed_w6 {
             auto_cfg.w26_sym_canon = flags.w26_sym_canon;
-            // Wave 18.1 `W18-R1` (`#756`/`#774`): ensure unsymmetrized `n <= 420` codes (e.g. `360-20-27`)
-            // capture full `SmallGroup(270,25)` (`|Stab| = 3`) without altering W8..W18 legacy parity!
+            // Allow additional symmetry refinement when a small code has no supplied generators.
             if flags.w18_r1_sbp
                 && code.cyclic_period <= 1
                 && code.symmetry_generators.is_empty()
@@ -3254,7 +3328,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         sectors.clone()
     };
 
-    // `w30-auto` (`#1369/#1370`): resolve structural class before `build_tasks` so bare `w30-auto`
+    // `w30-auto`: resolve structural class before `build_tasks` so bare `w30-auto`
     // enables `w29_a5_highdeg`/`w29_bb_canon` (`+bbc+bbc2`) identically to `protocols/mod.rs`.
     let resolved_w6 = if parsed_w6.as_ref().is_some_and(|f| f.w30_auto) {
         let checks = match sectors.first().copied().unwrap_or(Sector::Z) {
@@ -3438,9 +3512,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        // Wave-12C (`W35ORB01`): `--prep-only --mine-orbit-parity --prep-cache <path>` mines the
-        // multi-sector `<6 KiB` `SectionKind::OrbitParityBank` bundle with offline-deep SA and
-        // reports certified per-sector `(sector_id, d_sec, tiers, buckets, root_lb)` telemetry.
+        // Build and cache the orbit-parity bounds and report the bound for each sector.
         if args.mine_orbit_parity {
             let cs_cat = qedist_engine::prep_cache::w35_bounds_cleanstrip::CleanStripCatalog::discover_and_certify(
                 &csr,
@@ -3527,8 +3599,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        // Wave-12B (`#291`/`#292`): stream-publish via `build_w35_and_save_to_disk` when
-        // `args.prep_ram_mib > 500` (zero 500 MiB owned-RAM reload cap for `IccHighRam`!).
+        // Write large caches directly to disk to avoid reloading their contents into memory.
         let (fp_hex, sections, profile_str) = if args.prep_ram_mib > 500 {
             let hdr = qedist_engine::prep_cache::PrepCache::build_w35_and_save_to_disk(
                 &csr,
@@ -3594,7 +3665,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // `#77` item 1 + 2: Defer `--prep-cache` validation until AFTER `resolved_tier` is known so
+    // Defer `--prep-cache` validation until AFTER `resolved_tier` is known so
     // `TierMode::Auto` resolving to `Tier0` (without explicit `+w35...`) never aborts on a
     // mismatched/oversized cache, and strictly enforce `--ram-budget-mb` clamped `<= 500 MiB`.
     let cleanstrip_mode_out = resolve_cleanstrip_mode(&args, &plan.inner);
@@ -3658,7 +3729,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
                 )?;
                 let csr_fp = qedist_engine::prep_cache::CodeFingerprint::from_csr(&csr);
                 let cache = if use_mmap_high_ram {
-                    // Wave-12B (`#291`/`#292`): ICC High-RAM `> 500 MiB` immutable archive read-only mmap.
+                    // Map large caches read-only.
                     // SAFETY: `code_prep.bin` is published atomically and read-only during solver execution.
                     unsafe {
                         qedist_engine::prep_cache::PrepCache::load_mmap_with_verify(
@@ -3702,7 +3773,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         sc
     };
 
-    // Addendum 7 (`#897`): Standalone read-only `--trace-witness` verification mode.
+    // Trace a supplied witness without starting a search.
     if let Some(ref wit_spec) = args.trace_witness {
         let wit_phys = parse_witness_spec(wit_spec, code.n)?;
         let matched_sector = sectors
@@ -3826,6 +3897,10 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         });
     }
 
+    let mut execution = CutoffExecution::default();
+    let mut last_excluded_cutoff = None;
+    let mut ladder_upper = None;
+    let direct_certificate = am3a_direct_closure.is_some();
     let mut tier_decision_out: Option<TierDecision> = None;
 
     let mut am3a_certified_lb_out: Option<usize> = am3a_lb_effective;
@@ -3942,7 +4017,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
                             !qedist_engine::tier_controller::fast_tier0_bypass(t.problem.n, w)
                         })
                         .collect();
-                    let per_task_secs = (args.probe_secs / (non_bypass.len().max(1) as f64)).max(0.1);
+                    let per_task_secs = args.probe_secs / non_bypass.len().max(1) as f64;
                     let mut best_lvl = TierLevel::Tier0;
                     let mut max_cpu_h = 0.0f64;
                     let mut max_nodes = 0.0f64;
@@ -3951,7 +4026,14 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
                     let mut sum_pwall = 0.0f64;
                     let mut best_us = None;
                     let mut all_rep_bypass = true;
+                    let mut probe_deadline_hit = false;
                     for pt in non_bypass {
+                        let per_task_secs = per_task_secs
+                            .min(args.timeout_secs - total_start.elapsed().as_secs_f64());
+                        if per_task_secs <= 0.0 {
+                            probe_deadline_hit = true;
+                            break;
+                        }
                         let mut sub_tier_cfg = tier_cfg.clone();
                         sub_tier_cfg.probe_secs = per_task_secs;
                         let probe_solver_cfg = SolverConfig {
@@ -3999,13 +4081,15 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
                     tier_decision_out = Some(TierDecision {
                         mode: TierMode::Auto,
                         resolved_tier: best_lvl,
-                        reason: if all_rep_bypass {
+                        reason: if probe_deadline_hit {
+                            "timeout".into()
+                        } else if all_rep_bypass {
                             "fast_bypass".into()
                         } else {
                             "knuth_probe".into()
                         },
-                        estimated_cpu_h: Some(max_cpu_h),
-                        estimated_nodes: Some(max_nodes),
+                        estimated_cpu_h: (!probe_deadline_hit).then_some(max_cpu_h),
+                        estimated_nodes: (!probe_deadline_hit).then_some(max_nodes),
                         probe_dives: sum_dives,
                         probe_nodes: sum_pnodes,
                         probe_wall_s: sum_pwall,
@@ -4046,6 +4130,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             total_start,
             exchange_binding.as_ref(),
             Some(&mut eff_chain),
+            &mut execution,
         )?;
         (w, st, eff, ke, stats, cf, tf, wit, eff_chain)
     } else {
@@ -4054,6 +4139,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             .filter_map(|&s| code.upper_witness(s).map(|v| v.weight()))
             .min()
             .unwrap_or(code.n);
+        ladder_upper = Some(upper);
         let mut total_stats = SolverStats::default();
         let mut cur_w = am3a_lb_effective.unwrap_or(1).max(1);
         let mut final_st = SearchStatus::Excluded;
@@ -4067,6 +4153,9 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         let mut certified_floors: [Option<qedist_engine::state::CertifiedExclusionFloor>; 2] =
             [None; 2];
         let mut final_chain = Vec::new();
+        if cur_w > upper {
+            return Err("certified lower bound exceeds the search upper bound".into());
+        }
         while cur_w <= upper {
             let mut tier_cfg = TierConfig {
                 mode: args.tier_mode,
@@ -4163,6 +4252,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
                 total_start,
                 exchange_binding.as_ref(),
                 Some(&mut rung_chain),
+                &mut execution,
             )?;
             final_chain = rung_chain;
             if args.tier_mode == TierMode::Auto {
@@ -4178,6 +4268,10 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             final_tf = tf;
             final_wit = wit;
             if st != SearchStatus::Excluded {
+                break;
+            }
+            last_excluded_cutoff = Some(cur_w);
+            if cur_w == upper {
                 break;
             }
             cur_w += 1;
@@ -4202,10 +4296,39 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
     });
     let (cpu_user_s, cpu_sys_s) = cpu_times.unzip();
     let cpu_model = read_cpu_model();
+    let partial_shard = args.shard_total.is_some_and(|m| m > 1)
+        || final_shard_chain.iter().any(|&(_, m)| m > 1);
+    let partial_cleanstrip = cleanstrip_mode_out.is_resolved();
+    let coverage_scope = match (partial_shard, partial_cleanstrip) {
+        (false, false) => "full",
+        (true, false) => "shard",
+        (false, true) => "cleanstrip",
+        (true, true) => "shard_cleanstrip",
+    };
+    if status == SearchStatus::Excluded {
+        last_excluded_cutoff = Some(final_cutoff);
+    }
+    let exhaustive_lb = if let Some(w) = last_excluded_cutoff.filter(|_| coverage_scope == "full") {
+        Some(w.checked_add(1).ok_or("completed full exclusion exceeds the representable distance")?)
+    } else {
+        None
+    };
+    let certified_lb = am3a_certified_lb_out.max(exhaustive_lb);
+    let supplied_upper = raw_requested_sectors
+        .iter()
+        .flat_map(|sector| match sector {
+            Sector::X => &orig_code.known_witnesses_x,
+            Sector::Z => &orig_code.known_witnesses_z,
+        })
+        .map(BitVec::weight)
+        .min();
+    // Every nonzero logical class has a representative supported on at most n qubits.
+    let known_upper = [Some(code.n), supplied_upper, ladder_upper, execution.verified_upper]
+        .into_iter().flatten().min();
+    check_distance_bounds(certified_lb, known_upper)?;
     let (wit_sup, wit_sec, wit_wt, dist_ub, exact_d, wit_verified) = match witness {
         Some((sup, sec)) => {
-            // Astra `#249` #3: ALWAYS verify every positive exit witness against ORIGINAL physical
-            // matrices (`orig_code`), even when `CANON-LOCAL-SPAN` / `MP-SPARSIFY` transformed `code`.
+            // Verify each returned witness against the original physical checks, including after a basis change.
             let mut ok = orig_code.verify_witness_support_within_cutoff(&sup, sec, final_cutoff);
             if ok {
                 if let Some(ref eb) = exchange_binding {
@@ -4227,21 +4350,22 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             }
             if !ok {
                 return Err(format!(
-                    "CRITICAL: final witness verification or sector-exchange transfer failed (weight={}, cutoff={}, sector={})",
+                    "final witness verification or sector-exchange transfer failed (weight={}, cutoff={}, sector={})",
                     sup.len(),
                     final_cutoff,
                     sec.as_str()
                 ));
             }
             let d = sup.len();
+            check_distance_bounds(certified_lb, Some(d))?;
             let (wt_out, ub_out, exact) = verified_witness_distance_fields(
                 ok,
                 d,
                 args.exact_search,
                 args.cutoff,
-                args.shard_total.is_some() || !final_shard_chain.is_empty(),
+                partial_shard || partial_cleanstrip,
                 args.resume_frontier_path.is_some(),
-                am3a_certified_lb_out,
+                certified_lb,
             );
             (Some(sup), Some(sec.as_str().to_string()), wt_out, ub_out, exact, ok)
         }
@@ -4261,16 +4385,14 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         .chain(am3a_cert_z.iter())
         .map(|c| c.to_output(c.digest_sha256 == c.compute_digest(code.n, code.k)))
         .collect();
-    let sectors_searched_out: Vec<String> = if tasks.is_empty() && !disjoint_dual_lb_certs_out.is_empty() {
-        sectors.iter().map(|s| s.as_str().to_string()).collect()
-    } else {
-        tasks.iter().map(|t| t.problem.label.clone()).collect()
-    };
+    let sectors_planned = tasks.iter().map(|t| t.problem.label.clone()).collect();
+    let distance_lower_bound = exact_d.or(certified_lb);
 
     let status_str = match status {
         SearchStatus::Excluded => "excluded",
         SearchStatus::Witness => "witness",
-        SearchStatus::Incomplete => "timeout",
+        SearchStatus::Incomplete if execution.stop_reason == Some("timeout") => "timeout",
+        SearchStatus::Incomplete => "incomplete",
         SearchStatus::Checkpointed => "checkpointed",
     };
 
@@ -4315,16 +4437,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         None
     };
 
-    let progress_pct = if status == SearchStatus::Checkpointed {
-        if total_frontier_tasks > 0 {
-            (((completed_frontier_tasks as f64 / total_frontier_tasks as f64) * 100.0).min(99.99)
-                * 100.0)
-                .round()
-                / 100.0
-        } else {
-            0.0
-        }
-    } else if total_frontier_tasks > 0 {
+    let progress_pct = if total_frontier_tasks > 0 {
         ((completed_frontier_tasks as f64 / total_frontier_tasks as f64) * 100.0 * 100.0).round()
             / 100.0
     } else if status == SearchStatus::Excluded {
@@ -4333,7 +4446,15 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         0.0
     };
 
+    let supports = |rows: &[BitVec]| rows.iter().map(BitVec::support).collect::<Vec<_>>();
+    let matrix_bytes = serde_json::to_vec(&(
+        orig_code.n, supports(&orig_code.hx), supports(&orig_code.hz),
+    ))
+        .map_err(|e| format!("cannot fingerprint input matrices: {e}"))?;
     let out = CertifyOutput {
+        solver_version: env!("CARGO_PKG_VERSION"),
+        matrix_sha256: qedist_core::automorphism::sha256_bytes(&matrix_bytes)
+            .iter().map(|b| format!("{b:02x}")).collect(),
         code: code_name,
         code_path: args.code_path.as_ref().map(|p| p.display().to_string()),
         n: code.n,
@@ -4345,7 +4466,15 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             [sector] => sector.as_lower(),
             _ => "code",
         },
-        sectors_searched: sectors_searched_out,
+        coverage_scope,
+        sectors_planned,
+        sectors_searched: execution.started,
+        sectors_completed: execution.completed,
+        sectors_inherited: execution.inherited,
+        result_method: if direct_certificate { "direct_certificate" } else { "search" },
+        last_excluded_cutoff,
+        distance_lower_bound,
+        stop_reason: execution.stop_reason,
         symmetry: use_symmetry,
         profile: args.profile.clone(),
         protocol: args.protocol.clone(),
@@ -4388,11 +4517,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         } else {
             None
         },
-        frontier_ckpt_tasks: if status == SearchStatus::Checkpointed {
-            Some(total_frontier_tasks)
-        } else {
-            None
-        },
+        frontier_ckpt_tasks: execution.checkpoint_remaining_tasks,
         cleanstrip_sector: (cleanstrip_mode_out != qedist_engine::state::CleanStripSector::Off)
             .then(|| cleanstrip_mode_out.as_str().to_string()),
         sector_exchange_cert: sector_exchange_cert_out,
@@ -4407,7 +4532,7 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
     } else {
         println!(
             "{} [[{},{}]] W={} (eff={}) sector={} profile={} proto={} cores={} isa={}\n  \
-             status={} wall_s={:.6} nodes={} prunes={} d={:?} witness_verified={}",
+             status={} coverage={} stop={:?} wall_s={:.6} nodes={} prunes={} d={:?} witness_verified={}",
             out.code,
             out.n,
             out.k,
@@ -4419,6 +4544,8 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             out.cores,
             out.isa_level,
             out.status,
+            out.coverage_scope,
+            out.stop_reason,
             out.wall_s,
             out.nodes,
             out.prunes,
@@ -4531,6 +4658,13 @@ mod css_cli_tests {
     use super::*;
 
     #[test]
+    fn incompatible_witness_and_exclusion_fail_closed() {
+        assert!(check_distance_bounds(Some(4), Some(3)).is_err());
+        assert!(check_distance_bounds(Some(3), Some(3)).is_ok());
+        assert!(check_distance_bounds(None, Some(3)).is_ok());
+    }
+
+    #[test]
     fn proc_cpu_times_distinguish_zero_from_unavailable() {
         let stat = "17 (a ) command) R 0 0 0 0 0 0 0 0 0 0 125 50";
         assert_eq!(parse_proc_cpu_times(stat), Some((1.25, 0.5)));
@@ -4580,7 +4714,7 @@ mod css_cli_tests {
         let p_flag = parse_protocol_plan(&c_flag.protocol, &c_flag.symmetry, true);
         assert_eq!(resolve_cleanstrip_mode(&c_flag, &p_flag.inner), CleanStripSector::Auto);
 
-        // 3. Explicit `--cleanstrip-sector off` overrides `+w35cleanstrip` token (`#144` §6).
+        // 3. Explicit `--cleanstrip-sector off` overrides `+w35cleanstrip` token.
         let Command::Certify(c_ovr_off) = parse_args(&[
             "certify".into(),
             "code.json".into(),
@@ -4635,7 +4769,7 @@ mod css_cli_tests {
 
     #[test]
     fn cleanstrip_test8_disconnected_isolated_h_witness_vs_production_leaf() {
-        // Turnkey Test 8 (`#144` §7): H_X = [1100, 0011], empty H_Z, L_V = 1010, L_H = 0010.
+        // H_X = [1100, 0011], empty H_Z, L_V = 1010, L_H = 0010.
         // Closed components `1100` (wt 2, L_V = 1) and `0011` (wt 2, L_V = 1) both have V charge.
         // Their union `1111` (wt 4, L_V = 0, L_H = 1) is the ONLY H witness!
         let hx = vec![vec![0, 1], vec![2, 3]];
@@ -5013,7 +5147,7 @@ mod css_cli_tests {
         )
         .is_err());
 
-        // 4f. Wave-10 3-way dispatch (`V -> HThin -> HRem`):
+        // Three-way dispatch visits V, HThin, then HRem.
         //     - Explicit `--cleanstrip-sector hthin` on `!has_thin_split` MUST fail closed!
         //     - Certified `has_thin_split=true` `auto` runs V->HThin->HRem cleanly at W=2 & W=3!
         //     - QDCSTR02 HRem resume with `completed_mask = V|HThin` skips V & HThin without double-counting!
@@ -5045,7 +5179,7 @@ mod css_cli_tests {
         )
         .unwrap();
         assert_eq!(st_3w2, qedist_engine::SearchStatus::Excluded);
-        // Wave-11 (`#243`): Auto defaults to 2-way [V, H] even when `has_thin_split == true`!
+        // Auto uses V and H even when H admits a further split.
         assert_eq!(stats_3w2.nodes, stats_auto_w2.nodes);
 
         let bundle_hrem_path = std::env::temp_dir().join(format!("qedist_t12_hrem_{pid}.bin"));
@@ -5102,7 +5236,7 @@ mod css_cli_tests {
         let _ = std::fs::remove_file(&bundle_hrem_path);
         let _ = std::fs::remove_file(&hrem_stage_path);
 
-        // 5. `#153` Fix #3: Multi-task `[anchor(0), stripe(1)]` resume of post-anchor LegacyV2
+        // 5. Multi-task `[anchor(0), stripe(1)]` resume of post-anchor LegacyV2
         //    stripe checkpoint (`t_idx = 1 > anchor_idx = 0`) under explicit `--cleanstrip-sector v`
         //    must SUCCEED (pre-certified up front, no false error!), while uncertified anchor fails fast!
         let mut stripe_prob = SectorProblem::whole(&code, Sector::Z, false);
@@ -5176,8 +5310,7 @@ mod css_cli_tests {
         )
         .unwrap();
 
-        // Astra `#147` seal: resuming a V-only post-anchor stripe checkpoint under `Auto` MUST be
-        // REJECTED so an earlier anchor's unsearched H child can NEVER be skipped!
+        // A V-only checkpoint cannot resume in Auto mode: it omits the earlier anchor’s H child.
         let mut a_post_auto = args_auto.clone();
         a_post_auto.cleanstrip_sector_override = Some(CleanStripSector::Auto);
         a_post_auto.resume_frontier_path = Some(post_ckpt_path.clone());
@@ -5322,7 +5455,7 @@ mod css_cli_tests {
         assert!(wit_off.is_none());
         assert!(
             stats_off.w35_bounds.is_none(),
-            "`--cleanstrip-sector off` must leave Tier-0 w35_bounds == None (`#153` Fix #1)"
+            "`--cleanstrip-sector off` must leave Tier-0 w35_bounds unset"
         );
 
         let mut args_live = CertifyArgs::default();
@@ -5346,7 +5479,7 @@ mod css_cli_tests {
             .expect("live CleanStrip Auto on Gross [[144,12,12]] W=10 must emit w35_bounds");
         assert!(
             wb10.cleanstrip_calls > 0,
-            "live CleanStrip probe must fire on Tier-0 `--w35-cleanstrip` (`#153` Fix #2), got {:?}",
+            "live CleanStrip probe must fire on Tier-0 `--w35-cleanstrip`, got {:?}",
             wb10
         );
 
@@ -5412,8 +5545,7 @@ mod css_cli_tests {
         }
         assert!(sharded_wit, "4-way sharded live CleanStrip Auto must find d=12 witness");
 
-        // 2b. Wave-10.1 LIVE 3-way `V ∪ HThin ∪ HRem` certification + LIVE `+w35spd60` (`spd60_calls > 0`)
-        //     on Gross [[144,12,12]]!
+        // Exercise all three strip sectors and the weighted-check bound on the gross code.
         let anchor_idx = tasks
             .iter()
             .position(|t| t.problem.anchor_site > 0)
@@ -5428,7 +5560,7 @@ mod css_cli_tests {
         .expect("Gross [[144,12,12]] must certify CleanStrip-Dual v2");
         assert!(
             gross_cert.has_thin_split,
-            "Gross [[144,12,12]] must certify 3-way Theorem W10-1 has_thin_split == true"
+            "Gross [[144,12,12]] must certify a three-way strip split"
         );
         let anchor_only = &tasks[anchor_idx..anchor_idx + 1];
         let mut tri_wit = false;
@@ -5533,7 +5665,7 @@ mod css_cli_tests {
         assert_eq!(sup_spd.len(), 12);
         assert!(code.verify_witness_support(&sup_spd, sec_spd));
 
-        // 2c. Wave-10.2 LIVE `+w35boxdual` (`box_dual_calls > 0` on Gross [[144,12,12]] W=10 & W=12)!
+        // Exercise the signed check-weight bound at cutoffs 10 and 12.
         let plan_box = parse_protocol_plan("w30-auto+a5+w35boxdual", "auto", true);
         let mut a_box10 = CertifyArgs::default();
         a_box10.protocol = "w30-auto+a5+w35boxdual".into();
@@ -5578,7 +5710,7 @@ mod css_cli_tests {
         assert_eq!(sup_box.len(), 12);
         assert!(code.verify_witness_support(&sup_box, sec_box));
 
-        // 2d. Wave-10.2b Pillar C LIVE `+w35sibfwd` parity on Gross [[144,12,12]] W=10 & W=12!
+        // Check sibling pruning at cutoffs 10 and 12.
         let plan_sf = parse_protocol_plan("w30-auto+a5+w35sibfwd", "auto", true);
         let mut a_sf10 = CertifyArgs::default();
         a_sf10.protocol = "w30-auto+a5+w35sibfwd".into();
@@ -5615,8 +5747,7 @@ mod css_cli_tests {
         assert_eq!(sup_sf.len(), 12);
         assert!(code.verify_witness_support(&sup_sf, sec_sf));
 
-        // 2e. Wave-10.2b LIVE `+w35coker60` (`coker60_calls > 0`) & `+w35boxdual+w35rccascade`
-        //     (`rc_wrref_calls > 0`) on Gross [[144,12,12]] W=10 & W=12!
+        // Exercise the cokernel and reduced-cost bounds on the gross code at cutoffs 10 and 12.
         let plan_c60 = parse_protocol_plan("w30-auto+a5+w35coker60", "auto", true);
         let mut a_c60 = CertifyArgs::default();
         a_c60.protocol = "w30-auto+a5+w35coker60".into();
@@ -5665,11 +5796,8 @@ mod css_cli_tests {
         assert_eq!(sup_rc.len(), 12);
         assert!(code.verify_witness_support(&sup_rc, sec_rc));
 
-        // 3. Wave-10 M5 unclamped SB `T=1 == T=4` determinism check (`#183` P0 regression):
-        //    Exercise CLI `parse_protocol_plan("w30-auto+w35sb")` -> `solve_problem_by_name` on
-        //    the `W25-INT-09` `n = 32` 2-block weight-7 circulant (`Z_32` symmetry -> 1 root orbit,
-        //    `ker(H_Z) = {0}`) at `cutoff = 29` (`budget = 28 >= 12`) so M5 SB ACTIVELY FIRES
-        //    (`sb_calls > 0`) and MUST match exact `nodes` and `sb_calls` across `T=1` vs `T=4`!
+        // At cutoff 29, the two-block circulant exercises the SB bound. The one-thread and
+        // four-thread searches must agree on node and bound-call counts.
         let sb_n = 32usize;
         let shifts_a = [0usize, 1, 2, 4, 7, 11, 16];
         let shifts_b = [0usize, 3, 6, 10, 15, 21, 26];
@@ -5736,7 +5864,7 @@ mod css_cli_tests {
         let sb_calls4 = res_sb4.stats.w35_bounds.as_ref().map_or(0, |w| w.sb_calls);
         assert!(
             sb_calls1 > 0,
-            "Wave-10 M5 SB must actively fire at cutoff=29 (budget>=12) on sb_w7_circ32, got sb_calls=0"
+            "SB must run at cutoff=29 (budget>=12) on sb_w7_circ32, got sb_calls=0"
         );
         assert_eq!(
             sb_calls1, sb_calls4,
@@ -5819,7 +5947,7 @@ mod css_cli_tests {
             "--dump-s18-max".into(),
             "256".into(),
         ])
-        .expect("parse Wave-12B CLI args");
+        .expect("parse cached dual-bound options");
         match parsed {
             Command::Certify(c) => {
                 assert!(c.protocol.contains("w35bd512"), "protocol={}", c.protocol);
@@ -5841,7 +5969,7 @@ mod css_cli_tests {
             "/tmp/test_surv.bin".into(),
         ])
         .is_err());
-        // Wave-12C CLI flags (`--w35-orbit-parity`, `--w35-orbit`, `--mine-orbit-parity`)
+        // The orbit-parity command-line aliases select the same option.
         for flag in ["--w35-orbit-parity", "--w35-orbit"] {
             let parsed_orb = parse_args(&[
                 "certify".into(),
@@ -5852,7 +5980,7 @@ mod css_cli_tests {
                 "w30-auto+a5".into(),
                 flag.into(),
             ])
-            .expect("parse Wave-12C orbit flag");
+            .expect("parse orbit-parity option");
             match parsed_orb {
                 Command::Certify(c) => {
                     let plan = parse_protocol_plan(&c.protocol, "auto", true);
@@ -6001,9 +6129,8 @@ mod css_cli_tests {
                 );
                 let _ = std::fs::remove_file(&prep_path);
 
-                // 4. Wave-12C LIVE end-to-end Gross [[144,12,12]] `W35ORB01`:
-                //    (a) Online `+w35cleanstrip+w35orbitparity` 2-way `[V, H]` W=10 Excluded & W=12 Witness
-                //    (b) `PrepCacheWriter::add_orbit_parity_bank` -> auto-activated `--prep-cache` W=10!
+                // Check on the gross code that the online and cached orbit-parity bounds
+                // exclude through weight 10 and that the online search finds a weight-12 witness.
                 let plan_orb =
                     parse_protocol_plan("w30-auto+a5+w35cleanstrip+w35orbitparity", "auto", true);
                 let mut a_orb = CertifyArgs::default();
@@ -6339,12 +6466,12 @@ mod css_cli_tests {
         use qedist_engine::protocols::prepare_work_code_by_name;
         use qedist_engine::state::CleanStripSector;
 
-        // Astra Wave-6 `#201/#206` release-blocking counterexample:
+        // Regression case for resuming after an unfinished earlier task.
         // Target code: n=2, H_X=[11], H_Z=empty, k=1, P0, Tier0, no symmetry, both sectors, raw W=1.
         //   Task 0 (X): checks = H_Z = empty -> e_0 is weight-1 physical X logical (d_X = 1)!
         //   Task 1 (Z): checks = H_X = [11]  -> kernel {00, 11}, even parity -> effective_w = 0!
         let target = CSSCode::from_sparse(
-            Some("astra_2q_target".into()),
+            Some("two_qubit_target".into()),
             2,
             &[vec![0, 1]],
             &[],
@@ -6403,7 +6530,7 @@ mod css_cli_tests {
         // Donor task 1 (Z) has H_X=empty (nonempty work at W=1); craft a well-formed QDFRNT02
         // for task_index=1 (even using target's Z CSR to specifically test campaign mismatch!).
         let donor = CSSCode::from_sparse(
-            Some("astra_2q_donor".into()),
+            Some("two_qubit_donor".into()),
             2,
             &[],
             &[vec![0, 1]],
@@ -6502,7 +6629,7 @@ mod css_cli_tests {
         );
         assert!(
             bad_res.is_err(),
-            "CRITICAL: mismatched QDFRNT02 task-1 frontier MUST be rejected BEFORE skipping X!"
+            "mismatched QDFRNT02 task-1 frontier MUST be rejected BEFORE skipping X!"
         );
 
         // Matching campaign binding on task 1 (Z, eff=0) with parent shard [(1,4)] + child (2,8)
@@ -6781,8 +6908,8 @@ mod css_cli_tests {
 
     #[test]
     fn w7_canon_bind_key_rejects_cross_transform_resume() {
-        // Astra `#249` #4: equivalent row spaces with different matrix/transform tags MUST produce
-        // distinct `BindKey` / `frontier_plan_sha256` digests so cross-transform resume is rejected!
+        // Equivalent row spaces with distinct matrix or transform identities must have distinct
+        // checkpoint digests. They cannot share a saved search.
         let hx = vec![vec![0, 1], vec![1, 2], vec![3, 4], vec![4, 5]];
         let hx_alt = vec![vec![0, 2], vec![1, 2], vec![3, 4], vec![4, 5]];
         let hz = vec![vec![0, 1, 2, 3, 4, 5]];

@@ -4,7 +4,7 @@
 //! and Certified Disjoint-Child Price Branching.
 //!
 //! Pure scalar integer Rust (`0` `#[target_feature]`, `0` forbidden ISA, `0 B` heap when off,
-//! `100.0000%` `W25-INT-09` `nodes(T) == nodes(1)` via frozen `Arc<LpPriceCheckpoint>`).
+//! and immutable `Arc<LpPriceCheckpoint>` snapshots).
 
 use std::sync::Arc;
 

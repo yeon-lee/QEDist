@@ -661,7 +661,7 @@ impl Hull {
 }
 
 // suffix[i] is the union of all directions still available.
-// Catch #1 (`handoff_bb3 §2`): cap branching at `MAX_TIGHT_HULL_DEPTH = 8` (`<= 256` calls)
+// Limit recursion to `MAX_TIGHT_HULL_DEPTH = 8` (at most 256 leaves)
 // via sound interval hull `(v | varies, v & !varies)` preserving 100% of positive-deficit locks!
 fn tight_hull(v: u64, i: usize, dirs: &[u64], suffix: &[u64], b: u32, out: &mut Hull) {
     let varies = suffix[i];
@@ -2032,7 +2032,7 @@ pub(crate) fn build_bb_bank(
         if dup {
             continue;
         }
-        // Catch #1 (`handoff_astra_bb6 §2`): verify every accepted cut, and `break` at `MAX_BB_GLOBALS`
+        // Verify each accepted cut and stop at `MAX_BB_GLOBALS`
         // (preserving the `48` shortest verified cuts instead of discarding the bank!).
         if !bb_verified(n, x, &c) {
             return None;

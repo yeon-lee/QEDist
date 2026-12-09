@@ -21,7 +21,7 @@
 //! - Theorem B3a.2 (`slack == 1` Stabilizer-Clique Lock): when `use_coset_pruning && code.g > 0`,
 //!   for any active stabilizer `g` with `slack_i32(g) == 1`, blocks all alive sites of any satisfied
 //!   check `c` whose alive support lies inside `g ∩ A` (bumping `state.prefix_dep_events`!).
-//! - 100% pure portable Rust, scalar, deterministic (`nodes(T) == nodes(1)`, 5-ISA `gisa` exact).
+//! - Uses deterministic scalar arithmetic in portable Rust.
 
 use std::cell::RefCell;
 

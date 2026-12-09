@@ -310,9 +310,9 @@ pub fn apply_upfront_tier_overlay(base: &W6Flags, tier: TierLevel) -> W6Flags {
     apply_upfront_tier_overlay_for_code(base, tier, false)
 }
 
-/// Code-shape-aware upfront tier overlay (`#115`/`#116` fix for `#113` `bb_2880_w6`/`bb_2304_w6`):
-/// On `w=6` BB codes (`is_bb_w6 = max_row == 6 && base.w29_bb_canon`), avoids injecting
-/// `w29_upper_sb` / `w32_cut_branch` / `w34_d4pair` / `w33_bz_rref` which perturb `select_check`.
+/// Select the upfront tier options for the code. The weight-six BB profile skips
+/// `w29_upper_sb`, `w32_cut_branch`, `w34_d4pair`, and `w33_bz_rref`,
+/// which affect check selection.
 pub fn apply_upfront_tier_overlay_for_code(
     base: &W6Flags,
     tier: TierLevel,
@@ -322,7 +322,7 @@ pub fn apply_upfront_tier_overlay_for_code(
         TierLevel::Tier0 => *base,
         TierLevel::Tier1 => {
             let mut f = apply_straggler_tier_overlay_for_code(base, 1, is_bb_w6);
-            // Upfront deterministic primal witness hunter (clock-free, 0 UNSAT node mutation).
+            // Run the bounded witness search before sharding, subject to the search deadline.
             f.w34_primal_isd = true;
             f
         }
@@ -348,10 +348,8 @@ pub fn apply_straggler_tier_overlay(base: &W6Flags, escalation_tier: u8) -> W6Fl
     apply_straggler_tier_overlay_for_code(base, escalation_tier, false)
 }
 
-/// Code-shape-aware straggler overlay (`#38` root-cause fix):
-/// On `w=6` BB codes (`is_bb_w6 = code.max_row == 6 && base.w29_bb_canon`), keep straggler
-/// escalation strictly node-monotonic (skip `w29_upper_sb` / `w32_cut_branch` / `w33_bz_rref`,
-/// which perturbed `select_check` on `bb_2880_w6` while delivering `+1.088x` on `pk_b3_1270`).
+/// Select the straggler options for the code. The weight-six BB profile skips
+/// `w29_upper_sb`, `w32_cut_branch`, and `w33_bz_rref` to preserve its check ordering.
 pub fn apply_straggler_tier_overlay_for_code(
     base: &W6Flags,
     escalation_tier: u8,
@@ -495,7 +493,7 @@ fn append_free_u32<V: C3ParityView>(
 }
 
 /// Deterministic 32-site BFS neighborhood GF(2) nullity (`sample_len - rank`),
-/// projecting every parity row incident to any sampled site (`turnkey_w3_sb_straggler.md §1`).
+/// projecting every parity row incident to a sampled site.
 pub fn neighborhood_nullity<V: C3ParityView>(view: &V, scratch: &mut NullityScratch) -> u8 {
     let Some(seed) = view.first_unsatisfied() else {
         return 0;
@@ -606,8 +604,7 @@ impl CodeFingerprint {
     }
 }
 
-/// Wave-1 versioned `code_prep.bin` header container (`64` bytes fixed header, aligned for mmap).
-/// Designed for zero-conflict handoff to `impl-bounds`'s `prep_cache.rs` sections on merge.
+/// Versioned, 64-byte header for a memory-mapped `code_prep.bin`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrepCacheManifest {
     pub version: u32,

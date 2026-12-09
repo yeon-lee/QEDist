@@ -1,10 +1,6 @@
 //! Protocols `S14-LA` (`W6-D`), `S23` (`W11-B1` `S23-D4+` + Tier-A `S23-S18`), and
 //! `S24` (`W11-B2` Sibling-Tail Dual Cut).
 //!
-//! Strictly implements:
-//! - `docs/proposals/search_protocols.md §22.2, §22.5, §27.2–§27.3` (Theorems 22.4, 27.1, 27.2)
-//! - `docs/proposals/hardware_architecture_w9.md §10` (`W11-S23-HW`, `W11-S24-HW`, `W11-S23-D4+-HW`)
-//! - `verify/soundness_audit.md §14` (`Cond S14-1..4`, `Cond S23-1..8e`, `Cond S24-1..6c`).
 //! - 100% OSG-safe `#[target_feature]` (`avx512f,avx512vpopcntdq,avx2,bmi1,bmi2,popcnt`) with
 //!   hoisted single 5-tier ISA dispatch and `D4SparseScratch` outside `match isa_level`!
 
@@ -32,7 +28,7 @@ const POW_150: [u64; 49] = [
     24878997722_u64, 37318496583_u64, 55977744875_u64, 83966617312_u64, 125949925968_u64, 188924888952_u64, 283387333428_u64,
 ];
 
-/// Astra Max `#107 v2` (`+p84` / `+usb`): exact `1.50^g * 1000` extension across `g in 0..=85`,
+/// `+p84` / `+usb` — exact `1.50^g * 1000` extension across `g in 0..=85`,
 /// bit-identical to `POW_150[0..=48]` with `16 * POW_150_84[84] < u64::MAX` (zero overflow, zero saturation up to `W = 42`).
 const fn build_pow_150_84() -> [u64; 86] {
     let mut out = [0u64; 86];
@@ -49,7 +45,6 @@ const fn build_pow_150_84() -> [u64; 86] {
 }
 const POW_150_84: [u64; 86] = build_pow_150_84();
 
-/// Wave 24B `W24B-B1` (`Cond W24B-B1-1`, `wave24b_w25_routes.md §1.2`):
 /// `S18`-cliff-calibrated bounded potential (`>= 1` everywhere -> preserves exact `S76-BB` monotonicity!).
 const W24B_ABOVE_CLIFF: [u64; 7] = [16, 20, 26, 33, 42, 53, 67];
 
@@ -644,8 +639,8 @@ struct W19R2Scratch {
     fb_cur_epoch: u16,
     fb_cand_rows: Vec<u32>,
     fb_cand_p: Vec<[u64; 4]>,
-    /// Astra Max `#102` (`+r4hp`, default `false` via `write_bytes(0, 1)`):
-    /// enables zero-copy child Rank-4 `F_2^4` Hyperplane × Deficit DP + `PackedBasis` audit.
+    /// `+r4hp` is off by default (`write_bytes(0, 1)`).
+    /// When enabled, use the child rank-four hyperplane DP and check the packed basis.
     w29_rank4_hyperplane: bool,
 }
 
@@ -1569,7 +1564,7 @@ impl W19R2Scratch {
         )
     }
 
-    /// Astra Max `#102` (`+r4hp`): zero-copy child key collector (`<= 8` sorted distinct `u16` keys,
+    /// `+r4hp` — zero-copy child key collector (`<= 8` sorted distinct `u16` keys,
     /// odd-first). Returns `true` ONLY on an exact `0 == 1` contradiction (`support == 0 && odd`).
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
@@ -1768,7 +1763,7 @@ impl W19R2Scratch {
             && (0..=12).contains(&(eff_t4 - tot4_init));
         let mut r2_keys = [u16::MAX; 2];
 
-        // Astra Max `#102` (`+r4hp`): zero-copy child Rank-4 `F_2^4` Hyperplane × Deficit DP setup.
+        // `+r4hp` — zero-copy child Rank-4 `F_2^4` Hyperplane × Deficit DP setup.
         let tot4_before = tot4;
         let r4_rb = if self.w29_rank4_hyperplane {
             let Some(rb4) = crate::protocols::w27_tjoin::rank2_budget(even_code, p_wt, p_b) else {
@@ -2077,7 +2072,7 @@ impl W19R2Scratch {
             return None;
         }
 
-        // Astra Max `#102` (`+r4hp`): zero-copy child Rank-4 `F_2^4` Hyperplane × Deficit DP +
+        // `+r4hp` — zero-copy child Rank-4 `F_2^4` Hyperplane × Deficit DP +
         // arbitrary-rank `PackedBasis` `0 = 1` audit (NEVER mutates `u_br`!).
         if r4_child_active
             && (r4_len > 0 || r4_s2_len > 0)
@@ -2845,8 +2840,8 @@ fn w27_bs_parent_d4_info(
     (true, n4)
 }
 
-/// Strictly prune-only (`bool`) + optional `u_br` narrowing (`BOTTLENECK_45M_ROUTES.md §4` line 222:
-/// NEVER mutates surviving `child_g2` or `child_gap4`!).
+/// Returns a prune decision and may narrow `u_br`. A surviving trial leaves
+/// `child_g2` and `child_gap4` unchanged.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn w27_parent_d4_child_step(
@@ -5897,7 +5892,7 @@ pub fn run_s14_lookahead(
 // Ultra-Cheap D2-Only `ExpGap` Lookahead (`probe_dual_prune` ONLY, ZERO S18/D4/S20!)
 // ============================================================================
 
-/// Addendum 18g Priority (b) (`+usb`) + Astra Max `#107 v2`: exact integer `u128` continuous Q20
+/// `+usb` — exact integer `u128` continuous Q20
 /// extension of `POW_150_84` (`0` FP ops, 100% bit-exact across all 5 ISA tiers, unsaturated up to `g = 84`).
 #[inline(always)]
 fn pow150_q20(gap2_q20: i64) -> u64 {
@@ -8054,7 +8049,7 @@ macro_rules! s70_phase_set {
                 // (restoring `100.000%` `p_best_w182` node parity on `w <= 6` `bb_1440/2880`!).
                 let fast_probe_w19 = w6.w19_s76_fast2 && code.max_row >= 8;
                 // Wave 20 `W20-S85` (`S85-Det3`, `Cond W20-S85-MT`): frontier-task-local `dom/wdeg`
-                // active strictly at `cur_wt >= state.wdeg_min_depth` (`nodes(T) == nodes(1)`!).
+                // active only at `cur_wt >= state.wdeg_min_depth`.
                 let wdeg_active = w6.w20_s85_wdeg
                     && cur_wt >= (state.wdeg_min_depth as usize)
                     && state.wdeg.len() >= code.m;
@@ -11021,7 +11016,7 @@ macro_rules! s70_phase_set {
                         state.s76_hints = best_hints;
                     }
                 }
-                // Astra Max `#99` Batch 2 (`+s18inh`, `#845` §2.1): materialize up to `4` verified
+                // `+s18inh` — materialize up to `4` verified
                 // `has_singleton` rows (`C_p & B_elim == {p}`) for live sites of the winning check `*best`
                 // while `R2Handoff` is live (`!r2.active_wide512`), restricted to `slot.free_p`!
                 if w6.w29_s18_inherit

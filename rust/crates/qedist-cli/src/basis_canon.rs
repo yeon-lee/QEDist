@@ -1,7 +1,6 @@
-//! Wave-7 verified span-preserving CSS check/stabilizer basis canonicalization
-//! (`CODE-W7-D3-1a` `CANON-LOCAL-SPAN` & `CODE-W7-D3-1b` `MP-SPARSIFY`).
+//! Verified changes of CSS check and stabilizer bases.
 //!
-//! All transforms enforce Astra `#249` guardrails:
+//! Each transform checks the following properties.
 //! - Both-way GF(2) physical row-space equality (`row(H'_X) == row(H_X)` and `row(H'_Z) == row(H_Z)`)
 //! - Exact CSS commutation (`H'_X (H'_Z)^T = 0 mod 2`) and `k` preservation via `CSSCode::from_sparse`
 //! - Deterministic component/tie/row ordering and complete BindKey binding of original + transformed matrices.
@@ -41,8 +40,7 @@ pub fn verify_exact_both_way_span(
     orig_basis.same_span(&cand_basis) && cand_basis.same_span(orig_basis)
 }
 
-/// Wave-7 `CODE-W7-D3-1a` (`CANON-LOCAL-SPAN`): Pure-matrix, span-preserving local-block
-/// min-weight check/stabilizer canonicalization for homogeneous 9-row/36-site Quantum Tanner codes.
+/// Find minimum-weight checks within homogeneous nine-row, 36-site quantum Tanner blocks.
 pub fn canonicalize_local_span_qt(code: &CSSCode) -> (CSSCode, Option<BasisTransformMeta>) {
     let Some((min_ov_x, comps_x)) = find_homogeneous_qt_row_blocks(code.n, &code.hx) else {
         return (code.clone(), None);
@@ -97,7 +95,7 @@ pub fn canonicalize_local_span_qt(code: &CSSCode) -> (CSSCode, Option<BasisTrans
     (rebuilt, Some(meta))
 }
 
-/// Wave-7 `CODE-W7-D3-1b` (`MP-SPARSIFY`): Heaviest-first multi-pass sequential strict 2-row
+/// Visit heavy rows first and reduce them by pairwise
 /// XOR sparsification (`r_i <- r_i ^ r_j` strictly iff `2*|r_i & r_j| > |r_j|` and result nonzero,
 /// `m_new == m_old`), preserving exact GF(2) row space, live incidences after each update,
 /// deterministic target/donor ties, and zero mutation when no strict reduction exists.
@@ -235,7 +233,7 @@ fn mp_sparsify_matrix(n: usize, orig_rows: &[BitVec]) -> (Vec<BitVec>, usize) {
     (rows, total_ops)
 }
 
-/// Apply Wave-7 verified basis canonicalization in precedence order:
+/// Try the local-block transform before row sparsification.
 /// 1. `CANON-LOCAL-SPAN` (homogeneous 9x36 QT blocks)
 /// 2. `MP-SPARSIFY` (sequential strict 2-row XOR reduction, skipped if `CANON` fired)
 pub fn canonicalize_css_basis(code: &CSSCode) -> (CSSCode, Option<BasisTransformMeta>) {
@@ -439,9 +437,8 @@ mod tests {
 
     #[test]
     fn w7_canon_deficient_min_weight_span_is_completed_and_verified() {
-        // Astra `#249` counterexample: `11110` and `11101` overlap in 3 sites; their unique
-        // minimum-weight nonzero sum is `00011` (rank 1 < 2). `expand_local_blocks_min_weight`
-        // MUST complete the deficient span with an independent original row so BOTH-WAY span holds!
+        // The rows 11110 and 11101 have a unique minimum-weight sum, 00011. Its rank
+        // is one, so an independent original row must complete the two-dimensional span.
         let n = 5;
         let r0 = BitVec::from_support(n, &[0, 1, 2, 3]).unwrap();
         let r1 = BitVec::from_support(n, &[0, 1, 2, 4]).unwrap();

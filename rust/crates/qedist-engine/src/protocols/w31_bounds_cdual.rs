@@ -17,7 +17,7 @@
 //! - Mandatory guards on ANY committed lift (`delta * (k - s) > 0`):
 //!   - `state.d4_pure_row_h = false` (prevents pure-`H_X` export of coset-dependent `D4`),
 //!   - `state.prefix_dep_events += 1` (keeps `W31-B4` nogoods 100% sound!).
-//! - 100% pure portable Rust, zero heap allocs in hot loop, `nodes(T) == nodes(1)` & `gisa` exact.
+//! - Portable Rust with no heap allocations in the hot loop.
 
 use std::cell::RefCell;
 

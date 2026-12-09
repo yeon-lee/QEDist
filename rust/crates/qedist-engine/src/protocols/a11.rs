@@ -1,9 +1,6 @@
 //! Protocol `W9-A2` (`A11-Span`) & Wave 11 `W11-A2` (`A11-v2` / `S2-MultiSpan`):
 //! Zero-Trail Incremental Multi-Generator Stabilizer Coset Pruning & Blocking.
 //!
-//! Strictly implements:
-//! - `docs/proposals/algebra_protocols.md §16.2` (Theorems `A11.1–A11.2`) & `§17.3` (Theorem `A12.4`)
-//! - `verify/soundness_audit.md §12, §14` (`Cond W9-A2-1..8c`, `Cond W11-A2-1..7c`):
 //!   - `Cond W9-A2-1` / `Cond W11-A2-7b`: strict `z.is_empty()` guard & `[u16; 24]` overflow cap.
 //!   - `Cond W9-A2-2` / `Cond W11-A2-2/3/7c`: pre-`S2` immutable `a11_gr8`/`a11_wt`/`a11_vg` and
 //!     exact `orig_wt` + `s2_rank` (`wrapping_sub(anchor)`) comparison in `check_a11_vec`.
@@ -220,7 +217,6 @@ pub fn enforce_a11_tri_sat_on_seed(code: &CsrCode, state: &mut SearchState) -> b
     true
 }
 
-/// Wave 25 `#05` (`out05_cpm_coset_a8.md` + `w25_alg_synthesis_carbon.md §2.2`, `Cond W25-INT-07/08`):
 /// `A8`-safe `O(1)` slack-filtered 1-row & 2-row stabilizer strict weight-drop (`dz < 0`) and
 /// saturation-blocking (`dz == 0`, ZERO equal-weight lex tie-break!).
 #[inline(always)]

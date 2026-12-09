@@ -1,7 +1,5 @@
 //! Protocol `S1a`: Eager Coset-Saturation Blocking + Chained Parity-Unit Fixpoint.
 //!
-//! Strictly implements `docs/proposals/search_protocols.md §4` (`S1.1`, `S1.2`, `S1.3`),
-//! `verify/soundness_audit.md` (`Cond S1a-1`, `Cond S1a-2`), and Wave 3E `#61` §3.5:
 //! - Uses zero-memset reusable `state.s1_sat_q` / `state.s1_unit_q` (saves 512 B/node).
 //! - Guards `block_trail[parent_blk_mark..]` with `if *wt > 1` (avoids scanning `0..=v` at root!)
 //!   and drops the duplicate `last_v` loop when `*wt > 1`.

@@ -3,11 +3,6 @@
 //! - `S20`: Exact $\mathbb{F}_2$ RREF Forced-0 / Forced-1 Propagation & Low-Nullity (`r <= 8`)
 //!   Affine Gray-Code Pruner
 //!
-//! Strictly implements:
-//! - `docs/proposals/search_protocols.md §25–§26` (`Cond S18-1..9d`, `Cond S20-1..8d`)
-//! - `docs/proposals/hardware_architecture_w9.md §9.1` (`W10-S18-1..4`, `Cond W10-S18-2a/b/c`,
-//!   `Cond W10-S18-3a/b`)
-//! - `verify/soundness_audit.md §12–§13`
 //! - 100% OSG-safe `#[target_feature]` (`avx512f,avx512vpopcntdq,avx2,bmi1,bmi2,popcnt` — NO `vl/bw/dq`)
 //!   with `S18_SCRATCH.with` hoisted OUTSIDE `match isa_level`!
 
@@ -140,8 +135,8 @@ pub struct S20Config {
     pub w20_s81_wf: bool,
     /// Wave 20 `W20-A3` (`Cond W20-A3-1..5`): stateless `~12 ns` tight-node F2 parity hyperplane on `!code.parity.even`.
     pub w20_a3_parrow: bool,
-    /// Wave 20 `W20-A1 + W20-S87` (`Cond W20-A1c`, `Cond W20-Astra-CPM1..9`): `#[cold]` `Astra-CPM`
-    /// fiber shortening inside `S20` (`17 <= nu <= 34`).
+    /// Enable block-parity
+    /// fiber shortening in `S20` (`17 <= nu <= 34`).
     pub w20_s87_parity: bool,
     /// Wave 21 `W21-CPU-0a`: gate `S81a` 17-bucket classification strictly on `code.max_row >= 7`
     /// (preserves `100%` W20 legacy parity when `false`).
@@ -151,11 +146,9 @@ pub struct S20Config {
     pub w21_inc_b2: bool,
     /// Wave 21 `W21-S81-R8`: `max_rounds = 8` and `rem_rounds.min(5)` stall-abort cap on `w >= 7`.
     pub w21_s81_r8: bool,
-    /// Wave 22B `W22B-CPU-1..3` (`#39` `[pre-audit-pass]`, `100.0000%` bit-exact):
     /// Step-0b `pack_valid` skip, Step-2c `any_ge1` fast-skip + `site_lv[1025]` `hr_fixed` OR-tree,
     /// Step-5 `tw_buf` copy, Step-6 `alive: u16` bitmask.
     pub w22b_cpu: bool,
-    /// Wave 23 `W23-CPU-1` + `W23-CPU-4a` (`#44` `[pre-audit-pass]`, `100.0000%` bit-exact):
     /// Hybrid-YMM Step-3 reducer + 2-Way Speculative Interleaved Hybrid-YMM (`pc >= 2`).
     pub w23_cpu: bool,
     /// Wave 24B `W24B-G1` (`Cond W24B-G1-1`): progressive wide-gap `S18` pace bailout (`init_gap4 > 16`).
@@ -163,10 +156,9 @@ pub struct S20Config {
     /// Wave 25 `W25-CPU-Fast` (`#155`, `100%` bit-exact) & `#01` lossless wide-gap guards (`#161`).
     pub w25_cpu: bool,
     pub w25_pace_v2: bool,
-    /// Wave 25B `G05a + G05b` (`w25b_alg_synthesis_carbon.md §2.5`): lossless `SameAlive` `S18-Ceil`
+    /// Enable the `SameAlive` `S18-Ceil`
     /// pivot-lift + full-`H_X` CSC verifier & `B = 2` post-round `QuotientCut` packing.
     pub w25b_s18_ceil: bool,
-    /// Wave 26 Stage-1 Routes (`wave26_routes_carbon_astra.md` v2, `#321`):
     /// - `w26_r1_quotient`: post-Schur `b_norm` `QuotientCuts` on both `PW=1/2/4` & `PW512=8`.
     /// - `w26_r2_s512_s40c`: `512`-col in-loop `S40c` + `O(1)` saturated-count `Top-b` skip + `Ceil-512`.
     /// - `w26_r3b_free_par`: `null_src`-augmented `1_F` 0/1-defect parity inside `run_s18_cut_const`.
@@ -181,10 +173,10 @@ pub struct S20Config {
     /// Wave 27 `W27-P3d` (`out_w27g §1`): Mid-gap (`1..=16`) zero-room `SameAlive-Ceil` +
     /// corrected `coker_eligible` `min_tail_gap`.
     pub w27_p3d_midceil: bool,
-    /// Astra Max `#99` Batch 2 (`#845` §2.1, `+s18inh`): export pure-row parent D4 snapshot
+    /// `+s18inh` — export pure-row parent D4 snapshot
     /// strictly before `s18_after_rounds_nw` for `S24` tail closure + bounded `R2` singletons.
     pub w29_s18_inherit: bool,
-    /// Astra Max `#102` (`+r4hp`): exact `208 B` `F_2^4` Hyperplane × Cardinality × Load-4
+    /// `+r4hp` — exact `208 B` `F_2^4` Hyperplane × Cardinality × Load-4
     /// Deficit DP + arbitrary-rank `PackedBasis` `0 = 1` audit in parent `S18` bundle.
     pub w29_rank4_hyperplane: bool,
     /// Addendum 18g `#948` Lever #2 (`+s18fp`): widen `S18-512` overflow handoff to `<= 14` on shrunk reruns (`s18_cut_runs >= 2`).
@@ -329,7 +321,6 @@ fn w4_stop_rounds(
     projected < gap4 - 3
 }
 
-/// Wave PP-3 (`+pppace`, Astra Max PP-Track #3 §1.2):
 /// Monotone gain-aware continuation cutoff replacing blind `W24B-G1` (`round == 1 / >= 3`) on `pp_deep`.
 /// Never prunes (only exits `'rounds` to ordinary surviving tail -> 100% sound!).
 #[inline(always)]
@@ -767,9 +758,9 @@ pub struct S18Scratch {
     /// Wave PP-6 (`+pw4k4`): per-call Deferred-RHS `K=4/2` enable & active `PW=4` coefficient word count.
     pp6_pw4k4: bool,
     pw4_used_words: u8,
-    /// Astra Max `#117` (`w29s19`): `8 KiB` contiguous coeff-only `PW=4` pivot slab for `S18-ZeroEmit`.
+    /// `8 KiB` contiguous coeff-only `PW=4` pivot slab for `S18-ZeroEmit`.
     piv_p4_only: [[u64; PW]; MAX_COLS],
-    /// Astra Max `#119` (`w29s21`): `2 KiB` contiguous coeff-only `PW=2` pivot slab for `S18-ZeroEmit`.
+    /// `2 KiB` contiguous coeff-only `PW=2` pivot slab for `S18-ZeroEmit`.
     piv_p2_only: [[u64; 2]; 128],
     /// Wave 31 `W31-K1/K2/K3` + Wave 31b `W31b-K1/K2` per-call kernel toggles & buffers.
     w31_v4_simd: bool,
@@ -785,7 +776,7 @@ pub struct S18Scratch {
     pair_piv_w4: Box<[PivotRow; 32 * PW]>,
 }
 
-/// Wave PP-4 (`+s18dscat`, `handoff_astra_pp4 §5`): lazily-boxed worker-private append-order `B_2`
+/// With `+s18dscat`, allocate worker-private append-order `B_2` scratch on demand:
 /// monotonic delta-scatter cache (`0 B` allocated when `+s18dscat` is off!).
 struct S18DeltaCache {
     active: bool,
@@ -1657,7 +1648,7 @@ fn sync_compact_pivots_to_wide(
     *piv_pw = 4;
 }
 
-/// Astra Max `#121` + `#1140`: 100% closure-free pivot iterator for `#[target_feature]` callers
+/// Closure-free pivot iterator for `#[target_feature]` callers
 /// (avoids rustc/LLVM out-of-line `FnMut::call_mut` calls across `target-features` boundaries!).
 macro_rules! s18_next_pivot {
     ($combo:ident, $wi:ident, $bits:ident) => {{
@@ -2115,7 +2106,7 @@ unsafe fn materialize_null_ca_avx512<const NW: usize>(
             null_cnt
         }};
     }
-    // Astra Max `#100`: register-resident `1-ZMM + 1-YMM` loop for `NW == 12` (`6/10` Option B giants!),
+    // Register-resident `1-ZMM + 1-YMM` loop for `NW == 12`,
     // `0` `_mm512_mask*_epi64`, `0` `kmovb`, `0` stack spills!
     macro_rules! mat_loop_nw12_z1y1 {
         ($row_stride:expr, $b_off:expr, $zero_tail:expr) => {{
@@ -2373,7 +2364,6 @@ unsafe fn materialize_null_ca_avx2<const NW: usize>(
 #[cfg(target_arch = "x86_64")]
 use super::cpu18::bb8v;
 
-/// Wave BB-8 (`+bbvec`, Astra Max `#132` + Catch #1 zero-division pointer indexing):
 /// Vectorized `NW in {24, 32, 40, 48}` single-pass (`6`-ZMM `vpternlogq::<0x96>`) and tiled
 /// (`8`-YMM AVX2) dense row XOR + `cur_free` mask materializers.
 #[cfg(target_arch = "x86_64")]
@@ -2795,7 +2785,7 @@ pub(crate) fn top_k_sum_d4(k: i64, n4: i64, n3: i64, n2: i64, n1: i64) -> i64 {
 }
 
 /// Branchless quarter-integer `L += delta` (`delta in {1, 2, 3, 4}`), preserving canonical
-/// saturation (`b2 == 1 => b1 == 0 && b0 == 0`). Verified in `verify/soundness_audit.md §12`.
+/// saturation (`b2 == 1 => b1 == 0 && b0 == 0`).
 #[inline(always)]
 pub(crate) fn d4_add_delta_word(b0: &mut u64, b1: &mut u64, b2: &mut u64, c: u64, delta: i64) {
     match delta {
@@ -3703,7 +3693,7 @@ fn run_s18_fast_on_sites(
                         && (17..=34).contains(&nullity)
                         && (code.cpm_num_orbits >= 2
                             || (code.s87_active && (s20.w21_clean_cpu || code.s87_ker_len > 1)))
-                        && astra_cpm_prune_255(
+                        && cpm_prune_255(
                             code,
                             &sc.tight_sites[..idx],
                             &x0,
@@ -3795,7 +3785,7 @@ fn run_s18_fast_on_sites(
                         && (17..=34).contains(&nullity)
                         && (code.cpm_num_orbits >= 2
                             || (code.s87_active && (s20.w21_clean_cpu || code.s87_ker_len > 1)))
-                        && astra_cpm_prune_255(
+                        && cpm_prune_255(
                             code,
                             &sc.tight_sites[..idx],
                             &x0,
@@ -3968,7 +3958,6 @@ fn run_s18_fast_on_sites(
 /// `HomologyKer` check on `{q : L(q) >= min_lv}` (`min_lv in 1..=4`, `|alive| <= 255`, `#391`/`#464`).
 /// Returns `true` iff `H_{alive} x = s` is inconsistent (`0 = 1`) OR every solution is a trivial stabilizer!
 /// `W25-CPU-Deep-Final` (`D03` Priority 1): outlined (`#[inline(never)]`) to cut `~12–16 KiB` L1i & stack from `run_s18_cut_nw_*`!
-/// Wave 27 Stage-2 Kernel `K2` (`w27_stage2_kernel_breakthrough_neon.md §2`, 100% bit-exact):
 /// Outlined 2-tier `avx2,bmi1,bmi2,popcnt` / `base` wrappers for `zero_ca_inconsistent_d4` &
 /// `zero_ca_inconsistent_d4_slices` (`4.67%` PMU hotspot previously compiled baseline SSE2!).
 /// Keeps `sc.cand_p_clean = false` unconditionally (immune to cross-node early-break dirtying!).
@@ -4130,7 +4119,7 @@ s18_d4_dispatch!(
     nw: usize, min_lv: i64, hom_ker: bool
 );
 
-/// Astra Max `#100` (`#855` + `#857`): zero-`memset` aligned compact pivot slots + 5-tier SIMD
+/// Zero-`memset` aligned compact pivot slots + 5-tier SIMD
 /// reducers (`s18_reduce_xmm` baseline SSE2, `s18_reduce_ymm` `#[inline]` VEX) + vectorized
 /// `S18Dual` homology transpose (`hom_kw in 1..=8`, stack-safe partial tails, empty `dual_col_u64` fix).
 #[derive(Clone, Copy)]
@@ -7353,7 +7342,7 @@ fn emit_reduced_row_slow_fallback<const NW: usize, const PROBE_1R: bool>(
     )
 }
 
-/// Wave PP-4 (`+s18emit`, `handoff_astra_pp4 §4`): dual-accumulator 4-pivot `VPTERNLOGQ` / AVX2 XOR replay.
+/// `+s18emit` — dual-accumulator 4-pivot `VPTERNLOGQ` / AVX2 XOR replay.
 #[cfg(target_arch = "x86_64")]
 macro_rules! pp4_xor {
     (z, $a:expr, $b:expr) => {
@@ -7708,7 +7697,7 @@ unsafe fn emit_reduced_row_slow_avx512<const NW: usize, const PROBE_1R: bool>(
             false
         }};
     }
-    // Astra Max `#100`: register-resident `1-ZMM + 1-YMM` emitter for `NW == 12` (`6/10` Option B giants!),
+    // Register-resident `1-ZMM + 1-YMM` emitter for `NW == 12`,
     // `0` `_mm512_mask*_epi64`, `0` `kmovb`, `0` stack spills!
     macro_rules! shape_nw12_z1y1 {
         ($row_stride:expr, $b_off:expr, $zero_tail:expr) => {{
@@ -8052,8 +8041,8 @@ unsafe fn emit_reduced_row_slow_avx512<const NW: usize, const PROBE_1R: bool>(
     }
 }
 
-/// `W25-CPU-Deep-Final` (`D02` §2) + Astra Max `#100`: Register-resident AVX2 (`1/2/3/4-YMM vpxor`)
-/// emitter unlocking `NW == 4` and `NW == 12` (`6/10` Option B giants!).
+/// Register-resident AVX2 (`1/2/3/4-YMM vpxor`)
+/// emitter unlocking `NW == 4` and `NW == 12`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
 #[inline(never)]
@@ -8779,7 +8768,6 @@ fn build_site_lv_table_body(
     }
 }
 
-/// Wave 27 Stage-2 Kernel `K3` (`w27_stage2_kernel_breakthrough_neon.md §3`, 100% bit-exact):
 /// Branchless pure-AVX2 32-bit -> 32-byte expand (`lv = ge1 + ge2 + 2*l3` since `m_l3 ⊆ m_ge2 ⊆ m_ge1`).
 /// ZERO `fill(0)`, ZERO branches, ZERO `avx512vl/bw/dq` (runs on BOTH Xeon AVX-512 & OSG AVX2 EPYC!).
 #[cfg(target_arch = "x86_64")]
@@ -8905,7 +8893,7 @@ fn build_site_lv_table_dispatch(
     build_site_lv_table_base(n, nw, m_l3, m_ge2, m_ge1, site_lv);
 }
 
-/// Wave 29 BB-Track #4 (`+bbcpu`, Astra Max `#128`): exact `[0..=n]` prefix builder (`n <= 3072`)
+/// `+bbcpu` — exact `[0..=n]` prefix builder (`n <= 3072`)
 /// dispatching `n / 64` full AVX2 blocks + `0..63`-site scalar tail + sentinel `dst[n] = 0` without
 /// ever writing past index `n` (5-tier bit-exact on `n = 620, 1270, 1512, 2016, 2880, 3072`).
 #[inline]
@@ -9402,7 +9390,6 @@ macro_rules! step3_pw2_lazy_body {
     }};
 }
 
-/// Wave 29 Stage-2 (`Astra Max #96 §2.1` + Carbon 1-GPR `cur` critical-path upgrade, 100% bit-exact):
 /// Single-YMM `pc = [p0, p1, c0, c1]` + 1-GPR `cur` `PW=2` reducer for AVX2 & AVX-512 tiers (`0` `vl/bw/dq`,
 /// `0` 16B->32B STLF stalls, `0` SIMD->GPR stalls in the inner pivot loop, delayed `crhs` decode).
 #[cfg(target_arch = "x86_64")]
@@ -10200,7 +10187,7 @@ fn step3_pw4_lazy_inner_scalar<const NW: usize, const PROBE_1R: bool>(
     false
 }
 
-/// Astra Max `#100` (`#855` #3 + `#857` #3, 100% bit-exact): lean 1-`popcnt` `s18_combo_parity`
+/// Lean 1-`popcnt` `s18_combo_parity`
 /// + deferred `bkt_crhs_flat` metadata load + unified `s18_pw4_lazy!` for AVX-512F (`1-ZMM`) and
 /// AVX2 (`2-YMM`), with aligned `_mm512_xor_si512` / `_mm512_store_si512`, explicit VEX lane
 /// extracts (`0` EVEX `vpextrq` / `avx512dq`), and ZERO `LANE_MASK_256`/`LANE_MASK_512` loads!
@@ -10211,7 +10198,7 @@ fn s18_combo_parity(c: [u64; PW], orig: &[u64; PW]) -> u8 {
     (x.count_ones() & 1) as u8
 }
 
-/// Astra Max `#117` (`w29s19`): `S18-ZeroEmit` coeff-only + `1`-bit echelon RHS reducer + cold
+/// `S18-ZeroEmit` coeff-only + `1`-bit echelon RHS reducer + cold
 /// `0`-cut survivor combo reconstructor (`100.000%` bit-exact, literal-unrolled `wi`, `0` replay on `Prune`!).
 const S18_ZE_WORDS: usize = (MAX_CAND_ROWS + 63) / 64;
 
@@ -10437,7 +10424,7 @@ macro_rules! s18_ze_replay_pw2 {
     }};
 }
 
-/// Astra Max `#119` + `#1111` §2.2 + `#123`: 2-GPR `2 KiB` coeff-only `PW=2` `S18-ZeroEmit`
+/// 2-GPR `2 KiB` coeff-only `PW=2` `S18-ZeroEmit`
 /// scan with closure-free survivor-only replay (`if !pass.odd`, `0` replay on `Prune`).
 macro_rules! s18_ze2 {
     ($sc:ident, $begin:expr, $end:expr) => {{
@@ -10519,7 +10506,7 @@ fn s18_try_ze2(
     }
 }
 
-/// Astra Max `#119` + `#1127` (`w29s21`): 1-bit echelon RHS cache handling arbitrary warm `hp`/`orig` seeds.
+/// 1-bit echelon RHS cache handling arbitrary warm `hp`/`orig` seeds.
 /// CRITICAL: ZERO closures (`impl Fn`) here — closures inside `#[target_feature]` callers do NOT
 /// inherit `#[target_feature]` in rustc and block LLVM inlining (`#1124` lesson)!
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -10769,7 +10756,7 @@ macro_rules! s18_ze_replay_pw4 {
     }};
 }
 
-/// Wave PP-3 (`+s18fast`, Astra Max LP4 §1): zero-drift closure-free `Ordered-Commit K=2`
+/// `+s18fast` — closure-free `Ordered-Commit K=2`
 /// word-by-word speculative reduction + exact live-table continuation macros.
 macro_rules! s18_batch_word {
     ($wi:tt, ($lim:expr, $end:expr, $from:expr, $hp:expr, $get:ident, $hit:ident;
@@ -11254,7 +11241,7 @@ macro_rules! s18_pw4_lazy {
                         let rhs = (crhs & 1) as u8;
                         let red = rhs ^ d;
 
-                        // SEAL-0 (`993b442` audit): explicitly overwrite bit `b` (never assume zero!)
+                        // Overwrite bit `b` explicitly because the destination may be nonzero
                         orig[wi] = (orig[wi] & !bit) | ((rhs as u64) << b);
                         let dst = $sc.pivots_w4_mut().get_unchecked_mut(piv);
                         match wi {
@@ -11379,7 +11366,7 @@ macro_rules! s18_pw4_lazy {
                         let rhs = (crhs & 1) as u8;
                         let red = rhs ^ d;
 
-                        // SEAL-0 (`993b442` audit): explicitly overwrite bit `b` (never assume zero!)
+                        // Overwrite bit `b` explicitly because the destination may be nonzero
                         orig[wi] = (orig[wi] & !bit) | ((rhs as u64) << b);
                         let dst = $sc.pivots_w4_mut().get_unchecked_mut(piv);
                         match wi {
@@ -11515,7 +11502,7 @@ macro_rules! s18_pw4_lazy {
                             let rhs = (crhs & 1) as u8;
                             let red = rhs ^ $d;
 
-                            // SEAL-0 (`993b442` audit): explicitly overwrite bit `b` (never assume zero!)
+                            // Overwrite bit `b` explicitly because the destination may be nonzero
                         orig[wi] = (orig[wi] & !bit) | ((rhs as u64) << b);
                             let dst = $sc.pivots_w4_mut().get_unchecked_mut(piv);
                             match wi {
@@ -13668,7 +13655,7 @@ fn post_a9_polish_check(
     total_d4 + polish_bonus > target_d4
 }
 
-/// Astra Max `#94 §2.2`: cold outlined non-`NW`/non-ISA Step-2 scatter for `m > cand_cap`.
+/// Cold outlined non-`NW`/non-ISA Step-2 scatter for `m > cand_cap`.
 #[cold]
 #[inline(never)]
 fn s18_large_epoch_scatter(
@@ -13753,7 +13740,7 @@ fn s18_large_epoch_scatter(
     cand_len
 }
 
-/// Astra Max `#94 §2.3`: preserve exact scratch writeback on `NW == 4` early prune exits.
+/// Preserve exact scratch writeback on `NW == 4` early prune exits.
 #[inline]
 fn s18_commit_nw4_on_prune<const NW: usize>(
     sc: &mut S18Scratch,
@@ -13777,7 +13764,7 @@ unsafe fn s18_zc_mark(seen: &mut [u64; S18_SEEN_WORDS], row: usize) -> bool {
     (old & bit) == 0
 }
 
-/// Astra Max `#121` + `#1140` §2 (`w29s22`): 100% closure-free & strictly branchless
+/// Closure-free & strictly branchless
 /// `64`-site `wi`-chunked edge scatter (`0` closures inside `#[target_feature]`, `0` branch mispredicts!).
 macro_rules! s18_zc_lane {
     (one, $p:ident, $c:ident, $wi:literal) => {
@@ -13839,7 +13826,7 @@ macro_rules! s18_zc_chunks_branchless {
     }};
 }
 
-/// Wave PP-4 (`+s18fdeg`, `handoff_astra_pp4 §3.1`): fixed-degree branchless scatter with addressable dummy `m`.
+/// `+s18fdeg` — fixed-degree branchless scatter with addressable dummy `m`.
 macro_rules! pp4_visit_table {
     ($table:expr, $sites:expr, $edge:ident; $($j:literal),+) => {{
         let table = &$table[..];
@@ -14096,7 +14083,7 @@ macro_rules! s18_zc_pack {
     }};
 }
 
-/// Astra Max `#116`: 4-tier `IsaLevel`-dispatched Step-2 / Step-2c outlining (`0` `__cpuid`,
+/// 4-tier `IsaLevel`-dispatched Step-2 / Step-2c outlining (`0` `__cpuid`,
 /// `0` `OnceLock`, respects `--force-isa scalar`, unlocks `bmi1/bmi2/popcnt/avx2` on `step2_scatter_zero_clear`!).
 macro_rules! s18_outline_step2 {
     (
@@ -14152,7 +14139,7 @@ macro_rules! s18_outline_step2 {
     };
 }
 
-/// Astra Max `#111 §2` + `#116`: Outlined non-`NW`/non-`PROBE_1R` Step-2 zero-clear scatter.
+/// Outlined non-`NW`/non-`PROBE_1R` Step-2 zero-clear scatter.
 /// Caller guarantees `code.m <= MAX_CAND_ROWS` (`768`) and `sc.ensure_dims(...)` has run.
 #[inline(always)]
 fn step2_scatter_zero_clear_body(
@@ -14176,7 +14163,7 @@ s18_outline_step2!(
     (code: &CsrCode, sc: &mut S18Scratch, ids: &[u32], k: usize, epoch: Option<u16>, piv_pw: u8) -> usize
 );
 
-/// Astra Max `#111 §2` + `#116`: Outlined non-`NW`/non-`PROBE_1R` Step-2c Pass-2 pack + zero-clear.
+/// Outlined non-`NW`/non-`PROBE_1R` Step-2c Pass-2 pack + zero-clear.
 /// Caller guarantees `use_u16_rows && use_zero_clear` (`cand_len <= code.m <= MAX_CAND_ROWS`).
 #[inline(always)]
 fn step2c_pass2_zero_clear_body(
@@ -14406,7 +14393,7 @@ bb11_top! {
     }
 }
 
-/// Wave PP-4 (`+s18zca2`, `handoff_astra_pp4 §2`): `Ordered-Commit K=2` + dynamic final-word
+/// `+s18zca2` — `Ordered-Commit K=2` + dynamic final-word
 /// scalar tail (`lim = (k + 63) >> 6`) + order-free marked bitmap scan for `zero_ca_inconsistent_pw4`.
 #[cfg(target_arch = "x86_64")]
 struct Pp4Lane {
@@ -14876,7 +14863,7 @@ fn s18_wf_words<const N: usize>(
     false
 }
 
-/// Astra Max `#111 §2`: Shared Step-6 `W20-S81b` `delta=1` water-filling scalar helper for both
+/// Shared Step-6 `W20-S81b` `delta=1` water-filling scalar helper for both
 /// `S18Scratch` (`run_s18_cut_const`) and `S18Scratch512` (`run_s18_cut_512_body`), preserving
 /// exact per-path early-`Prune` and `Continue` plane writeback semantics!
 #[inline(always)]
@@ -14933,7 +14920,7 @@ fn s18_wf_delta1_scalar<const N: usize>(
     prune
 }
 
-/// Astra Max `#121` Target 2 + `#1140` §3 (`w29s22`): 4-tier register-resident all-ZMM/YMM
+/// 4-tier register-resident all-ZMM/YMM
 /// Step-6 `delta=1` water-filling (`0` `avx512vl/bw/dq`, `0` `kmovb`, `0` closures!).
 #[cfg(target_arch = "x86_64")]
 mod s18_wf_x86 {
@@ -15316,7 +15303,7 @@ fn s18_wf_delta1<const N: usize>(
     )
 }
 
-/// Astra Max `#94 §2.4`: shared non-ISA post-`'rounds` tail (`1` copy per `(NW, PROBE_1R)` across
+/// Shared non-ISA post-`'rounds` tail (`1` copy per `(NW, PROBE_1R)` across
 /// all 5 ISA tiers, cutting L1i footprint of `run_s18_cut_nw_*` with zero behavioral change).
 /// Returns `Break(dec)` to return `dec`, `Continue(true)` to `continue 'reentry`, or
 /// `Continue(false)` to `break 'reentry`.
@@ -15927,7 +15914,7 @@ fn s18_after_rounds_nw<const NW: usize, const PROBE_1R: bool>(
 }
 
 // ============================================================================
-// Wave PP-4 Lever 5 (`+s18d8`, `handoff_astra_pp4 §6`): Terminal `D8-HalfMix`
+// `+s18d8` — Terminal `D8-HalfMix`
 // De-Saturation (`L_8 = L_4 + L_2`, `max_load <= 6`, `res_gap4 in 0..=4`,
 // dedicated lazily-boxed `S18_D8_SCRATCH`, `100%` sound & `W25-INT-09` det).
 // ============================================================================
@@ -16885,7 +16872,7 @@ fn step2c_pass1_fixed_lv_body<const S: u8, const PW_MODE: u8>(
     }
 }
 
-/// Wave PP-4 (`+s18fdeg`, `handoff_astra_pp4 §3.2`): paired 2-row AVX-512 `VPOPCNTDQ` Step-2c.
+/// `+s18fdeg` — paired 2-row AVX-512 `VPOPCNTDQ` Step-2c.
 #[cfg(target_arch = "x86_64")]
 macro_rules! pp4_two_sums {
     ($v:expr) => {{
@@ -17124,7 +17111,7 @@ s18_outline_step2!(
     (code: &CsrCode, state: &SearchState, sc: &mut S18Scratch, cand_len: usize, bkt_cnt: &mut [usize; 17]) -> ()
 );
 
-/// Outlined `hr_fixed_slot == 12` dispatcher (`CODE-W6-N2b`, Astra `#206`): keeps `run_s18_cut_const<NW>`
+/// Outlined `hr_fixed_slot == 12` dispatcher: keeps `run_s18_cut_const<NW>`
 /// completely free of I-cache/register bloat on `NW <= 16` while delivering full `hr_fixed12` AVX-512/AVX2/Scalar speed.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -17579,7 +17566,7 @@ unsafe fn step5_sharpen_cuts_dispatch<const W: usize, const C: usize>(
     }
 }
 
-/// Astra Max `#116`: fast `O(1)` dense / `O(max_row)` CSR check-row helpers (`0` `vc_packed` scans!).
+/// Fast `O(1)` dense / `O(max_row)` CSR check-row helpers (`0` `vc_packed` scans!).
 #[inline(always)]
 fn s18_row_disjoint_from_mask(code: &CsrCode, row: usize, mask: &[u64]) -> bool {
     let nw = mask.len();
@@ -18074,8 +18061,8 @@ pub(crate) fn probe_d4_s87_refutes(
     true
 }
 
-/// Astra Max `#116` (`+s18inh`): stateless pre-`S18` inherited-dual refutation (`0` mutation of
-/// `SearchState` / `d4_scratch` on `Continue`, `100%` `W25-INT-09` `nodes(T) == nodes(1)`!).
+/// The `+s18inh` test uses an inherited dual to prune before `S18`.
+/// On `Continue` it leaves `SearchState` and `d4_scratch` unchanged.
 #[inline(never)]
 pub(super) fn eval_inherited_d4_pre_s18(
     code: &CsrCode,
@@ -18376,7 +18363,7 @@ fn collect_inherited_null_flips(
     u_len
 }
 
-/// Astra Max `#99` + `#116` (`+s18inh`): export a pure-row parent D4 snapshot
+/// `+s18inh` — export a pure-row parent D4 snapshot
 /// strictly BEFORE `s18_after_rounds_nw` into depth-indexed `ParentD4Slot` (`nw <= 48`).
 #[inline(never)]
 fn capture_parent_d4_slot(
@@ -18684,7 +18671,7 @@ fn run_s18_cut_const<const NW: usize, const PROBE_1R: bool>(
     }
 
     // Wave LP-2 (`+lpcomp`): local `LpPriceCompose` D4 seed admission (masked by `state.free_mask`,
-    // never clobbers `state.d4_scratch`!). Track `lp_replaced_seed` (`#107` audit fix) so no-progress
+    // never clobbers `state.d4_scratch`!). Track `lp_replaced_seed` so no-progress
     // R2 publication NEVER publishes pivots built on LP's tight columns against native `state.d4_scratch`.
     let mut lp_replaced_seed = false;
     if !PROBE_1R && s20.w29_lp_compose {
@@ -20075,7 +20062,7 @@ fn run_s18_cut_const<const NW: usize, const PROBE_1R: bool>(
             last_cut_cnt = cut_cnt;
         }
 
-        // Step 5 + Step 6 header (`Astra Max #98` `cpu18::step5_sharpen_cuts_*`, 0.000% node drift):
+        // Sharpen the cuts and initialize step 6 using `cpu18::step5_sharpen_cuts_*`.
         // Outlined 5-tier YMM/ZMM sharpening + staged single-XOR `tw` + final-level `order` build.
         let mut order = [(0u8, 0u32, 0usize); CUT_SLOTS];
         let step5_args = cpu18::Cuts {
@@ -20177,7 +20164,7 @@ fn run_s18_cut_const<const NW: usize, const PROBE_1R: bool>(
             || (NW == 16 && matches!(isa_level, IsaLevel::Avx512Vpopcntdq));
         let mut round_progressed = false;
         if s20.w20_s81_wf && s81_wf_row {
-            // `W20-S81b` (`Cond W20-S81-2`, Astra Review #1): sort by `(pop ASC, 4 - d_est ASC, ci ASC)`
+            // Sort by `(pop ASC, 4 - d_est ASC, ci ASC)`
             // via closure-free inline insertion sort (`#947`: 0 baseline-SSE2 calls for `ord_cnt <= 24`!)
             // and run up to `4` micro-passes of `delta = 1` re-checking live `sc.b2` before every cut!
             for i in 1..ord_cnt {
@@ -20191,7 +20178,7 @@ fn run_s18_cut_const<const NW: usize, const PROBE_1R: bool>(
             }
             if s20.w22b_cpu {
                 // Wave 22B `W22B-CPU-3a` + `W25-CPU-Deep-Final` Module `M3` (`G07`, `Cond W25G-07-PLANES`)
-                // + Astra Max `#94 §2.3`: hoist `b0/b1/b2` into `noalias` fixed arrays on `NW in {4, 8, 12}`
+                // Hoist `b0/b1/b2` into `noalias` fixed arrays on `NW in {4, 8, 12}`
                 // (+ `NW == 16` AVX-512), committed ONCE before Step 7 (and on `NW == 4` early prune).
                 let alive: u64 = low_bits(ord_cnt);
                 let mode = if use_local_planes {
@@ -20230,7 +20217,7 @@ fn run_s18_cut_const<const NW: usize, const PROBE_1R: bool>(
         } else {
             order[..ord_cnt].sort_unstable();
             if s20.w22b_cpu && use_local_planes && ord_cnt > 0 {
-                // `W25-CPU-Deep-Final` Module `M3` (`G07`) + Astra Max `#94 §2.3`: register-resident
+                // Register-resident
                 // `lb0/lb1/lb2` on compact `NW in {4, 8, 12}` (+ `NW == 16` AVX-512) `d4_add_delta_word` loop!
                 let mut lb0 = [0u64; NW];
                 let mut lb1 = [0u64; NW];
@@ -20654,7 +20641,7 @@ fn run_s18_cut_const<const NW: usize, const PROBE_1R: bool>(
     if r2_exact {
         sc.r2_pivots_valid = true;
     }
-    // Astra Max `#99` + `#116` (`+s18inh`): export pure-row parent D4 snapshot + verified
+    // `+s18inh` — export pure-row parent D4 snapshot + verified
     // back-reduced `R2` singletons strictly BEFORE `s18_after_rounds_nw`.
     let can_capture_inh = !PROBE_1R
         && s20.w29_s18_inherit
@@ -20758,7 +20745,7 @@ fn run_s18_cut_const<const NW: usize, const PROBE_1R: bool>(
         }
     }
 
-    // Astra Max `#94 §2.4`: shared non-ISA post-`'rounds` tail (`1` copy per `(NW, PROBE_1R)`).
+    // Shared non-ISA post-`'rounds` tail (`1` copy per `(NW, PROBE_1R)`).
     match s18_after_rounds_nw::<NW, PROBE_1R>(
         code,
         state,
@@ -20955,7 +20942,7 @@ fn run_s18_cut_const<const NW: usize, const PROBE_1R: bool>(
         return PruneDecision::Prune(PruneReason::Even);
     }
     if !PROBE_1R && exact_at_raw_budget {
-        // Wave 20 `W20-A3` (`Cond W20-A3-1`, Astra Review #4): `phi_bm1 < total_d4` on full `F` certifies `|x| == b`!
+        // `phi_bm1 < total_d4` on full `F` certifies `|x| == b`!
         state.s12_exact_wt = true;
     }
 
@@ -21208,7 +21195,7 @@ fn run_s18_cut_incb2_legacy<const NW: usize>(
     }
 
     // Wave LP-2 (`+lpcomp`): local `LpPriceCompose` D4 seed admission (masked by `state.free_mask`,
-    // never clobbers `state.d4_scratch`!). Track `lp_replaced_seed` (`#107` audit fix) so no-progress
+    // never clobbers `state.d4_scratch`!). Track `lp_replaced_seed` so no-progress
     // R2 publication NEVER publishes pivots built on LP's tight columns against native `state.d4_scratch`.
     let mut lp_replaced_seed = false;
     if !PROBE_1R && s20.w29_lp_compose {
@@ -22910,7 +22897,7 @@ fn run_s18_cut_incb2_legacy<const NW: usize>(
                 hit_l2 |= cw & b1w;
                 hit_l1 |= cw & b0w;
             }
-            // Cond W16-CPU-1c + Astra Review #1 (CRITICAL): check `any_nz == 0` BEFORE skipping `hit_b2 != 0`!
+            // Check `any_nz == 0` BEFORE skipping `hit_b2 != 0`!
             if any_nz == 0 {
                 return PruneDecision::Prune(PruneReason::Fractional);
             }
@@ -22932,7 +22919,7 @@ fn run_s18_cut_incb2_legacy<const NW: usize>(
 
         let mut round_progressed = false;
         if s20.w20_s81_wf && s81_wf_row {
-            // `W20-S81b` (`Cond W20-S81-2`, Astra Review #1): sort by `(pop ASC, 4 - d_est ASC, ci ASC)`
+            // Sort by `(pop ASC, 4 - d_est ASC, ci ASC)`
             // via closure-free inline insertion sort (`#947`: 0 baseline-SSE2 calls for `ord_cnt <= 24`!)
             // and run up to `4` micro-passes of `delta = 1` re-checking live `sc.b2` before every cut!
             for i in 1..ord_cnt {
@@ -23391,7 +23378,7 @@ fn run_s18_cut_incb2_legacy<const NW: usize>(
     if r2_exact {
         sc.r2_pivots_valid = true;
     }
-    // Astra Max `#99` + `#116` (`+s18inh`): export pure-row parent D4 snapshot + verified
+    // `+s18inh` — export pure-row parent D4 snapshot + verified
     // back-reduced `R2` singletons strictly BEFORE `s18_after_rounds_nw`.
     let can_capture_inh = !PROBE_1R
         && s20.w29_s18_inherit
@@ -23495,7 +23482,7 @@ fn run_s18_cut_incb2_legacy<const NW: usize>(
         }
     }
 
-    // Astra Max `#94 §2.4`: shared non-ISA post-`'rounds` tail (`1` copy per `(NW, PROBE_1R)`).
+    // Shared non-ISA post-`'rounds` tail (`1` copy per `(NW, PROBE_1R)`).
     match s18_after_rounds_nw::<NW, PROBE_1R>(
         code,
         state,
@@ -23692,7 +23679,7 @@ fn run_s18_cut_incb2_legacy<const NW: usize>(
         return PruneDecision::Prune(PruneReason::Even);
     }
     if !PROBE_1R && exact_at_raw_budget {
-        // Wave 20 `W20-A3` (`Cond W20-A3-1`, Astra Review #4): `phi_bm1 < total_d4` on full `F` certifies `|x| == b`!
+        // `phi_bm1 < total_d4` on full `F` certifies `|x| == b`!
         state.s12_exact_wt = true;
     }
 
@@ -26405,7 +26392,7 @@ fn run_s18_fast_512_inner(
                         && (17..=34).contains(&nullity)
                         && (code.cpm_num_orbits >= 2
                             || (code.s87_active && (s20.w21_clean_cpu || code.s87_ker_len > 1)))
-                        && astra_cpm_prune_512(
+                        && cpm_prune_512(
                             code,
                             &sc.tight_sites[..idx],
                             &x0,
@@ -26478,7 +26465,7 @@ fn run_s18_fast_512_inner(
                         && (17..=34).contains(&nullity)
                         && (code.cpm_num_orbits >= 2
                             || (code.s87_active && (s20.w21_clean_cpu || code.s87_ker_len > 1)))
-                        && astra_cpm_prune_512(
+                        && cpm_prune_512(
                             code,
                             &sc.tight_sites[..idx],
                             &x0,
@@ -30227,7 +30214,7 @@ fn emit_reduced_row_512_dispatch<const NW: usize>(
     )
 }
 
-/// `W25-CPU-Deep-Final` (`D01` §2) + Astra Max `#112` (`§2.2`): Pure macro-expanded `PW=8` Step-3
+/// Pure macro-expanded `PW=8` Step-3
 /// elimination loop with inline `skip_null512` hoist, `first = row[0]` GPR fast-path, `[u64; 8]`
 /// `orig_rhs` (`0` `LANE_MASK` loads!), and zero-`avx512dq` 128-bit VEX `a5_word!`.
 macro_rules! elim_pw8_loop {
@@ -33739,7 +33726,7 @@ macro_rules! run_s18_cut_512_body {
             let total_before_round = total_d4;
             let mut round_shrunk_512 = false;
             last_elim_exact_512 = false;
-            // Astra Max `#116`: pre-scatter Bucket-0 fast-prune (`100.000%` bit-exact, skips
+            // Pre-scatter Bucket-0 fast-prune (`100.000%` bit-exact, skips
             // `build_seen_candidates_512` + Step-2c on `fast_zero` Bucket-0 prunes!).
             let (m_l3, m_ge2, m_ge1, any_l3, any_ge2, any_ge1) = s18_round_levels::<NW>(
                 &emit_free[..nw],
@@ -34511,7 +34498,7 @@ macro_rules! run_s18_cut_512_body {
             }
         }
 
-        // Astra Max `#116`: refresh same-depth `+s18inh` parent slot after `S18-512` rounds
+        // Refresh same-depth `+s18inh` parent slot after `S18-512` rounds
         // (strictly when explicitly authorized by pure-row non-shrunk origin, BEFORE W27/W26/A1/coker!).
         if $allow_inh_update && !shrunk_any && total_d4 > 0 {
             let owner = $state.frames.len();
@@ -36135,7 +36122,7 @@ pub(crate) fn s87_eval_node_or_probe(
             continue;
         }
         let c_v = need.count_ones() as usize;
-        // Astra Review #2: reject `c_v > b` strictly BEFORE `b - c_v`!
+        // Reject `c_v > b` before subtracting `c_v` from `b`.
         if c_v > b {
             continue;
         }
@@ -36166,7 +36153,7 @@ pub(crate) fn s87_eval_node_or_probe(
                 }
             }
             let phi_v = sum_m + top_k_sum_d4((b_v - c_v) as i64, a4, a3, a2, a1);
-            // Astra Review #2: reject `phi_v < tot4` strictly BEFORE subtracting slack!
+            // Reject `phi_v < tot4` before subtracting the slack.
             if phi_v < tot4 {
                 continue;
             }
@@ -36303,7 +36290,6 @@ pub(crate) fn s87_eval_node_or_probe(
 }
 
 // ============================================================================
-// Wave 20 `W20-A1c` (`Astra-CPM`, `Cond W20-Astra-CPM1..9`, `Cond W20-A1e`):
 // `#[cold] #[inline(never)]` Parity-Certified Circulant Fiber Shortening (`17 <= nu <= 34`).
 // Reuses ALREADY-computed RREF basis (`0` extra Gauss, `0 B` hot L1i tax!).
 // ============================================================================
@@ -36323,7 +36309,7 @@ fn cpm_parity_cost(cap: i8, blk_sz: usize, parity: usize) -> u32 {
 }
 
 #[inline(always)]
-fn astra_cpm_popcnt<const P_W: usize>(v: &[u64; P_W]) -> usize {
+fn cpm_popcnt<const P_W: usize>(v: &[u64; P_W]) -> usize {
     let mut s = 0usize;
     for w in 0..P_W {
         s += v[w].count_ones() as usize;
@@ -36332,7 +36318,7 @@ fn astra_cpm_popcnt<const P_W: usize>(v: &[u64; P_W]) -> usize {
 }
 
 #[inline(always)]
-fn astra_cpm_and_popcnt<const P_W: usize>(a: &[u64; P_W], b: &[u64; P_W]) -> usize {
+fn cpm_and_popcnt<const P_W: usize>(a: &[u64; P_W], b: &[u64; P_W]) -> usize {
     let mut s = 0usize;
     for w in 0..P_W {
         s += (a[w] & b[w]).count_ones() as usize;
@@ -36342,7 +36328,7 @@ fn astra_cpm_and_popcnt<const P_W: usize>(a: &[u64; P_W], b: &[u64; P_W]) -> usi
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn astra_cpm_fiber_survives<const P_W: usize>(
+fn cpm_fiber_survives<const P_W: usize>(
     idx: usize,
     a_rem: &[u64; P_W],
     fiber_vecs: &[[u64; P_W]],
@@ -36357,7 +36343,7 @@ fn astra_cpm_fiber_survives<const P_W: usize>(
     if f_nu <= 8 {
         let mut cur_x = *a_rem;
         let mut cur_h = *h_f;
-        let w0 = astra_cpm_popcnt(&cur_x);
+        let w0 = cpm_popcnt(&cur_x);
         if w0 <= b_rem && (if hom_kw > 0 { !sig_is_zero(&cur_h, hom_kw) } else { wt_prefix + w0 > 0 })
         {
             return true;
@@ -36371,7 +36357,7 @@ fn astra_cpm_fiber_survives<const P_W: usize>(
             if hom_kw > 0 {
                 sig_xor(&mut cur_h, &h_fib[j], hom_kw);
             }
-            let wx = astra_cpm_popcnt(&cur_x);
+            let wx = cpm_popcnt(&cur_x);
             if wx <= b_rem
                 && (if hom_kw > 0 {
                     !sig_is_zero(&cur_h, hom_kw)
@@ -36440,7 +36426,7 @@ fn astra_cpm_fiber_survives<const P_W: usize>(
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn astra_cpm_prune_const<const P_W: usize>(
+fn cpm_prune_const<const P_W: usize>(
     code: &CsrCode,
     sites: &[u32],
     x0: &[u64; P_W],
@@ -36457,7 +36443,7 @@ fn astra_cpm_prune_const<const P_W: usize>(
     if idx == 0 || nu < 17 || nu > 34 {
         return false;
     }
-    // `Cond W20-Astra-CPM7`: disjoint block partition `0..B` (`2 <= B <= 16`).
+    // Partition the sites into disjoint blocks `0..B` (`2 <= B <= 16`).
     let (b_cnt, blk_of): (usize, &[u8]) =
         if (2..=16).contains(&code.cpm_num_orbits) && code.cpm_orbit_of.len() >= code.n {
             (code.cpm_num_orbits as usize, &code.cpm_orbit_of)
@@ -36483,10 +36469,10 @@ fn astra_cpm_prune_const<const P_W: usize>(
         }
     }
 
-    // `Cond W20-Astra-CPM4`: Project live `(x0, basis)` directly to `u16` block-parity space `Pi`!
+    // Project the live `(x0, basis)` into `u16` block-parity space `Pi`.
     let mut pi_a = 0u16;
     for j in 0..b_cnt {
-        if (astra_cpm_and_popcnt(x0, &blk_mask[j]) & 1) != 0 {
+        if (cpm_and_popcnt(x0, &blk_mask[j]) & 1) != 0 {
             pi_a |= 1u16 << j;
         }
     }
@@ -36496,7 +36482,7 @@ fn astra_cpm_prune_const<const P_W: usize>(
     for t in 0..nu {
         let mut pk = 0u16;
         for j in 0..b_cnt {
-            if (astra_cpm_and_popcnt(&basis[t], &blk_mask[j]) & 1) != 0 {
+            if (cpm_and_popcnt(&basis[t], &blk_mask[j]) & 1) != 0 {
                 pk |= 1u16 << j;
             }
         }
@@ -36728,7 +36714,7 @@ fn astra_cpm_prune_const<const P_W: usize>(
             }
         }
 
-        // `Cond W20-Astra-CPM5` (CRITICAL): Pre-shift `a0` to zero on ALL pivot coordinates `P_j`!
+        // Shift `a0` to zero on every pivot coordinate `P_j` before enumerating the fiber.
         let mut a0 = *x0;
         let mut h_a0 = *h0;
         for t in 0..rj {
@@ -36746,13 +36732,13 @@ fn astra_cpm_prune_const<const P_W: usize>(
         // Helper closure-free loop over subsets of size `0`, `1` (`q_j >= 1`), `2` (`q_j >= 2`):
         // Size 0:
         {
-            let w_blk = astra_cpm_and_popcnt(&a0, &blk_mask[j]);
+            let w_blk = cpm_and_popcnt(&a0, &blk_mask[j]);
             if w_blk <= q_j && w_blk <= budget {
                 let mut a_rem = a0;
                 for w in 0..P_W {
                     a_rem[w] &= !blk_mask[j][w];
                 }
-                if astra_cpm_fiber_survives(
+                if cpm_fiber_survives(
                     idx,
                     &a_rem,
                     &fiber_vecs[..f_nu],
@@ -36778,13 +36764,13 @@ fn astra_cpm_prune_const<const P_W: usize>(
                 if hom_kw > 0 {
                     sig_xor(&mut hf, &piv_h[t1], hom_kw);
                 }
-                let w_blk = astra_cpm_and_popcnt(&af, &blk_mask[j]);
+                let w_blk = cpm_and_popcnt(&af, &blk_mask[j]);
                 if w_blk <= q_j && w_blk <= budget {
                     let mut a_rem = af;
                     for w in 0..P_W {
                         a_rem[w] &= !blk_mask[j][w];
                     }
-                    if astra_cpm_fiber_survives(
+                    if cpm_fiber_survives(
                         idx,
                         &a_rem,
                         &fiber_vecs[..f_nu],
@@ -36820,13 +36806,13 @@ fn astra_cpm_prune_const<const P_W: usize>(
                     if hom_kw > 0 {
                         sig_xor(&mut hf, &piv_h[t2], hom_kw);
                     }
-                    let w_blk = astra_cpm_and_popcnt(&af, &blk_mask[j]);
+                    let w_blk = cpm_and_popcnt(&af, &blk_mask[j]);
                     if w_blk <= q_j && w_blk <= budget {
                         let mut a_rem = af;
                         for w in 0..P_W {
                             a_rem[w] &= !blk_mask[j][w];
                         }
-                        if astra_cpm_fiber_survives(
+                        if cpm_fiber_survives(
                             idx,
                             &a_rem,
                             &fiber_vecs[..f_nu],
@@ -36851,7 +36837,7 @@ fn astra_cpm_prune_const<const P_W: usize>(
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn astra_cpm_prune_255(
+fn cpm_prune_255(
     code: &CsrCode,
     sites: &[u32],
     x0: &[u64; 4],
@@ -36863,7 +36849,7 @@ fn astra_cpm_prune_255(
     budget: usize,
     isa_level: IsaLevel,
 ) -> bool {
-    astra_cpm_prune_const::<4>(
+    cpm_prune_const::<4>(
         code, sites, x0, basis, h0, h_basis, hom_kw, wt, budget, isa_level,
     )
 }
@@ -36871,7 +36857,7 @@ fn astra_cpm_prune_255(
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn astra_cpm_prune_512(
+fn cpm_prune_512(
     code: &CsrCode,
     sites: &[u32],
     x0: &[u64; 8],
@@ -36883,16 +36869,16 @@ fn astra_cpm_prune_512(
     budget: usize,
     isa_level: IsaLevel,
 ) -> bool {
-    astra_cpm_prune_const::<8>(
+    cpm_prune_const::<8>(
         code, sites, x0, basis, h0, h_basis, hom_kw, wt, budget, isa_level,
     )
 }
 
 /// Exported `#[cold]` hook for `W19-R1.2 Confined-Kernel` (`19 <= nu <= 34` on `sites.len() <= 511`)!
-/// Reuses caller's RREF `(x0_sites, basis_sites)` with ZERO extra Gauss and enforces `Cond W20-Astra-CPM1..9`.
+/// Reuses the caller’s RREF `(x0_sites, basis_sites)` without another elimination.
 #[cold]
 #[inline(never)]
-pub(crate) fn run_astra_cpm_fiber_check_confined(
+pub(crate) fn run_cpm_fiber_check_confined(
     code: &CsrCode,
     state: &SearchState,
     sites: &[usize],
@@ -36947,7 +36933,7 @@ pub(crate) fn run_astra_cpm_fiber_check_confined(
             }
         }
     }
-    if astra_cpm_prune_512(
+    if cpm_prune_512(
         code,
         &sites_u32[..idx],
         &x0,
@@ -42604,7 +42590,7 @@ mod w30i_s18_bb10_bb11_pp5_tests {
             out
         }
 
-        // 1. Astra §7 triangular materializer + ZMM/AVX2 partial-batch back-substitution (bit 63, 511, cross-word).
+        // 1. Triangular materialization and SIMD partial-batch back-substitution (bits 63 and 511, crossing words).
         let mut sc = S18Scratch512::new();
         let piv = [0usize, 63, 64, 510];
         sc.last_has_pivot = bits(&piv);
@@ -42687,7 +42673,7 @@ mod w30i_s18_bb10_bb11_pp5_tests {
                 assert_eq!(sc2.pivots[2].combo, bits(&[2]));
             }
 
-            // 3. Astra §4 `+pw4k4` seeded `orig_init` regression: pivot 0 has combo `e0 + e1`,
+            // 3. `+pw4k4` seeded `orig_init` regression: pivot 0 has combo `e0 + e1`,
             // `orig_init = e0`; lane 0 installs pivot 1 with raw RHS 1; lane 1 hits pivot 0 (delta must be 0!).
             let n = 640usize;
             let mut rows = Vec::new();
@@ -42756,7 +42742,7 @@ mod w30i_s18_bb10_bb11_pp5_tests {
     }
 
     #[test]
-    fn code_w1_1d_k2_deferred_rhs_astra_decisive() {
+    fn k2_deferred_rhs_inconsistent_rows() {
         #[cfg(target_arch = "x86_64")]
         {
             let ymm_ok = std::is_x86_feature_detected!("avx2")
@@ -42786,7 +42772,7 @@ mod w30i_s18_bb10_bb11_pp5_tests {
                 [a[0] ^ b[0], a[1] ^ b[1], a[2] ^ b[2], a[3] ^ b[3]]
             };
 
-            // Astra decisive test: rows `a, a+b, b` with RHS `(1, 0, 0)` -> inconsistent (`0=1`),
+            // Rows `a, a+b, b` with RHS `(1, 0, 0)` are inconsistent (`0=1`),
             // and `(1, 0, 1)` -> consistent (`0=0`), tested across word boundaries and K=2 batch boundaries!
             for (pa, pb) in [(0usize, 1usize), (63, 64), (127, 128), (191, 192)] {
                 let va = bit(pa);
@@ -42997,7 +42983,6 @@ mod w30i_s18_bb10_bb11_pp5_tests {
         }
     }
 
-    /// SEAL-0 (`993b442` & `4ec4b99` audit):
     /// 1. Verify AVX2-only 8-word survivor replay (`pp_ze8_exact_avx2`) matches scalar reference
     ///    including high-word pivots (`words 4..7`), dirty scratch reuse, and both `final_rhs in [0, 1]`.
     /// 2. Verify `and_popcount_words_with_isa` scalar parity across `Scalar`/`Avx2`/`Avx512` and
@@ -43094,7 +43079,7 @@ mod w30i_s18_bb10_bb11_pp5_tests {
     }
 }
 
-/// Addendum 18o (`+s18peel`, Fable 5.2 Proposal #4):
+/// `+s18peel` implements
 /// Sparse `O(nnz)` `P0/P1/P2` 2-core peeling before dense `S18` elimination with exact
 /// parity-preserving P1 back-substitution lift, Stage-0 instant prune, Stage-1 `>511`
 /// overflow rescue, and Stage-2 width demotion (`PW8 -> PW4/PW2`).

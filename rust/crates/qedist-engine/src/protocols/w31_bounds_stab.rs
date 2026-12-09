@@ -17,7 +17,7 @@
 //!   forced-1 selection with mandatory `budget == 0` / `bad > 0` / `sw == 0` nontrivial witness hygiene.
 //! - Runs read-only `filter_options` canonical twin killer STRICTLY LAST in `w6.rs::filter_options`,
 //!   treating `S' = S ∪ {opts[i].site}` and `F'_zero = (F \ S) ∪ {opts[0..i].site}`.
-//! - 100% stateless (`nodes(T) == nodes(1)`, 5-ISA `gisa` exact); O(1) `None` skip on `|Aut| == 1`!
+//! - No per-node history. Returns `None` in constant time when `|Aut| == 1`.
 
 use std::collections::{HashSet, VecDeque};
 

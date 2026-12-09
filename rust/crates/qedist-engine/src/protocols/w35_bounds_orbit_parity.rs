@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave-12C (`NEON-W12-ORBIT-PARITY`, `W35ORB01`): `< 0.2–1.5 us` `G`-Equivariant Multi-Tier
-//! Orbit-Parity Dual Bound (`turnkey_w12c_orbit_parity_and_sech_fast.md` `#298`, `#295` Guards #1–#4).
+//! Group-equivariant orbit-parity dual bound (`W35ORB01`).
 //!
 //! - **Post-`S2` Zero-Trust Certification:** Independently verifies `H_Z * u_i == 0` against the
 //!   full unreduced `code.stab_basis.rows()` (NEVER `S2`-truncated `code.gr`!) AND `u_i in Z_S + L_S`
@@ -1442,7 +1441,7 @@ impl OrbitParityBank {
     /// - Uses `crate::simd::and_popcount_words_with_isa(..., isa_level)` (100% safe, scalar-identical).
     /// - Caches non-zero `d2_add_{1a,1b}` per surviving bucket (`0..4`) during Pass 1 BEFORE sparse
     ///   clearing, eliminating duplicate `run_d2_pack` in Pass 2 while still computing EXACT physical
-    ///   orbit incidence on EVERY candidate live site in `ban_intersect` (Astra 6-site guardrail!).
+    ///   orbit incidence on every candidate live site in `ban_intersect`.
     #[allow(clippy::too_many_arguments)]
     pub fn probe_orbit_parity_d2slack_and_locks_with_isa(
         &self,
@@ -1736,7 +1735,7 @@ impl OrbitParityBank {
                 }
             }
 
-            // `#295` Guard #3 & Astra 6-site guardrail (CRITICAL): compute EXACT physical orbit incidence
+            // Compute physical orbit incidence for every candidate,
             // `and_popcount_words_with_isa(sm, act_mask, isa_level) + d2_add[q]` over ALL remaining
             // candidate live sites `q in F` (NEVER default `cov_act(q)` to `0` outside `touched_live_sites`!).
             let mut any_left = false;
@@ -3186,18 +3185,18 @@ mod tests {
         assert!(tested_v > 0 && tested_h > 0, "tested_v={tested_v} tested_h={tested_h}");
     }
 
-    /// Wave 36 `[CODE-W3A-1]` Astra Max 6-site counterexample + multi-ISA Pass-2 parity test:
+    /// Six-site regression and cross-ISA parity test:
     /// Sites: 0=p, 1=a, 2=r, 3=b, 4=q, 5=d. Checks: {p,a}, {r,b}. Stabilizer: {d}.
     /// Active H dual row: {q} (touches `q` which is NOT in `touched_live_sites = {a,b}`!).
     /// Prefix {p,r}, live {a,b,q}, B=3 => packed gap = 0, load(q) = 1 == min_load => `q` MUST SURVIVE!
     #[test]
-    fn w3a1_astra_6site_untouched_site_and_isa_parity() {
+    fn six_site_untouched_site_and_isa_parity() {
         use qedist_core::algebra::BitVec;
         use qedist_core::code::Sector;
         use qedist_core::lp::SectorProblem;
 
         let prob = SectorProblem {
-            label: "astra_6site".into(),
+            label: "untouched_live_site".into(),
             sector: Sector::Z,
             n: 6,
             checks: vec![
@@ -3260,7 +3259,7 @@ mod tests {
             assert!(matches!(p2, OrbitParityPhase2Outcome::Survived { .. }));
             assert!(
                 !sc.rc_banned_glob.contains(&4),
-                "Astra 6-site counterexample FAILED: untouched live site q=4 with load 1==min_load was falsely banned under {isa:?}!"
+                "Six-site regression failed: untouched live site q=4 with load 1==min_load was falsely banned under {isa:?}!"
             );
             assert!(sc.rc_banned_glob.is_empty(), "expected 0 banned sites at gap=0, got {:?}", sc.rc_banned_glob);
         }
@@ -3268,7 +3267,7 @@ mod tests {
 
     #[test]
     fn test_w4_orb_multiword_vpopcntdq_vector_isa_parity() {
-        // Astra `#107` seal: exercise >1-word (`words = 8`, 512 dual rows) vector path in
+        // Exercise the multiword (`words = 8`, 512 dual rows) vector path in
         // `and_popcount_words_with_isa` across Scalar, Avx2, and detected ISA (`Avx512Vpopcntdq`).
         let mut a = [0u64; 8];
         let mut b = [0u64; 8];

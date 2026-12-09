@@ -11,7 +11,7 @@ The times are native search times on an AMD EPYC 7713 on the Illinois Campus Clu
 
 ## Reproduce
 
-From an installed QEDist 0.1 or its source root, run:
+Run these commands with the installed Python package or from the source tree.
 
 ```sh
 python -m cssdist.benchmarks.bb144

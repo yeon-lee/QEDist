@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
-//! Wave-10 Pillar 10B — Native `Q = 60` `M1(1b)` + Transactional Multi-Hop Deep-SPD (`NEON19-4`)
-//! and Lossless `Q = 60 -> Q = 12` Exact Quantizer (`#174`/`#175`/`#176`).
+//! Native `Q=60` one-blocker relief, transactional multi-hop price updates,
+//! and exact quantization from `Q=60` to `Q=12`.
 //!
 //! - 100% pure-`H_X` integer dual certificate (`0 <= c60[v] <= 60`, valid even under `s12_exact_wt`).
 //! - Zero heap allocations on steady-state hot path (worker-local `Spd60Scratch` with epoch arrays).
-//! - Enforces all `@verifier` `#175` #3 guards:
+//! - The following conditions protect the dual bound:
 //!   1. `quantize_q60_to_q12_exact` returns `Option<i64>` (`None` = fail closed if ANY live `v60`
 //!      lies outside `0..=60` — NEVER silently clamps downward!).
 //!   2. Trial `tent` stays in `i16` (no `u8` overflow on depth-6 cascades), FIFO queue uses an
@@ -224,7 +224,7 @@ fn validate_c60_live_capped(
 }
 
 /// Stage 1 (`M1(1b)` 1-blocker relief at `Q = 60`) + Stage 2 (Transactional Multi-Hop Deep-SPD
-/// at `Q = 60`, `NEON19-4`). Mutates `c60[..n]` strictly preserving `0 <= c60[v] <= 60` on all
+/// at `Q=60`). Updates `c60[..n]` while preserving `0 <= c60[v] <= 60` on all
 /// live sites `F` and `sum_{v in z} c60[v] >= total_60` for EVERY completion `z subset F`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_m1_and_deep_spd_q60<'a, FR, FC>(
@@ -262,7 +262,7 @@ where
 }
 
 /// Extended `Q = 60` `M1(1b)` + Deep-SPD supporting `DualRowOrder::Descending` and optional
-/// per-site upper caps `q_art_cap[v] in 1..=60` (used strictly inside isolated `NEON19-MB`, `#209`).
+/// per-site upper caps `q_art_cap[v] in 1..=60` for the separate price refinement.
 #[allow(clippy::too_many_arguments)]
 pub fn run_m1_and_deep_spd_q60_ext<'a, FR, FC>(
     n: usize,

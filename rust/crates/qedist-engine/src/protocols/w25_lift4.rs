@@ -1,4 +1,3 @@
-//! Wave 25 `#04` (`out04_lift4_bg_sep.md` + `w25_alg_synthesis_carbon.md §2.1`):
 //! Four-check `F_2^4` exact integer lifting & 4-exchange cardinality DP.
 //! All scores and loads use quarter units.
 //! CSR rows contain distinct site IDs. Packed column entries encode `row << 6 | pos`.

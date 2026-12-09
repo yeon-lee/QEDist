@@ -43,8 +43,8 @@ pub struct CsrCode {
     pub hr_fixed8: Vec<[u16; 8]>,
     pub hr_fixed10: Vec<[u16; 10]>,
     pub hr_fixed12: Vec<[u16; 12]>,
-    /// Wave PP-4 (`+s18fdeg`, `handoff_astra_pp4 §1.1`): L1d-hot fixed-degree qubit -> checks
-    /// tables (`m <= 1792`, sentinel = `m as u16`; empty when `m > 1792 || max_deg > 5`).
+    /// Fixed-degree qubit-to-check tables for `+s18fdeg`, padded with sentinel `m as u16`.
+    /// Empty when `m > 1792` or `max_deg > 5`.
     pub vc_fixed4: Vec<[u16; 4]>,
     pub vc_fixed5: Vec<[u16; 5]>,
 
@@ -205,16 +205,16 @@ pub struct CsrCode {
     pub(crate) w29_fib64: Option<std::sync::Arc<crate::protocols::w29_bb_fib64::Fib>>,
     /// Wave 29 `BB-FibSchur.1` (`+bbschur`): startup-verified `48`-row `FibQuot64 + Pure-Half` Schur bank.
     pub(crate) w29_bb_bank: Option<std::sync::Arc<crate::protocols::w29_bb_fib64::BbBank>>,
-    /// Disjoint post-A8 qubit orbits `0..cpm_num_orbits` (`2..=16`, else `0`) for `#[cold]` `Astra-CPM`.
+    /// Orbit index for each qubit after A8, used for coset-fiber shortening with 2 to 16 orbits.
     pub cpm_orbit_of: Vec<u8>,
     pub cpm_num_orbits: u8,
-    /// Wave 25 `#02` (`out02_s76_cliff_branch.md`): auto-detected 4-cycle exact local repair-distance `D_q`
+    /// Exact local repair distances for detected four-cycles
     /// (`0 B` on girth-6 codes like `994`, guarded `n <= 1024 && max_row < 9 && max_col_deg <= 6`).
     pub w25_nbhd: W25Neighborhood,
     /// Wave 25 `#04` (`w25_lift4.rs`): eagerly built 4-check `F_2^4` motif index (`n <= 4096 && m <= 1500`).
     pub w25_lift4_idx: crate::protocols::w25_lift4::Index,
-    /// Wave 25 `#05` (`out05_cpm_coset_a8.md`, `Cond W25-INT-07/08`): full-search `A8`-safe 2-row
-    /// stabilizer strict-drop & saturation-blocking index (`0 B` when inactive).
+    /// Pairs of stabilizer rows used for strict weight reduction and saturation blocking
+    /// under full search coverage. The index is empty when inactive.
     pub w25_strict: W25StrictStabPairs,
     /// Wave 25B `G03b`: true iff every qubit has `col_deg == 3` and every check has `row_len == 6` (`m <= 65535`).
     pub is_uniform_deg3_w6: bool,
@@ -231,7 +231,7 @@ pub struct CsrCode {
     pub g6rc_min_disj_deg: u8,
 }
 
-/// Wave 25 `#02` (`out02_s76_cliff_branch.md` lines 88–186): auto-detected 4-cycle exact local repair distance.
+/// Exact local repair distances for detected four-cycles.
 #[derive(Clone, Debug, Default)]
 pub struct W25Neighborhood {
     pub has_four_cycle: bool,
@@ -329,7 +329,6 @@ impl W25Neighborhood {
     }
 }
 
-/// Wave 25 `#05` (`out05_cpm_coset_a8.md` + `w25_alg_synthesis_carbon.md §2.2`):
 /// `O(1)` slack-filtered 2-row stabilizer strict-drop & saturation-blocking index.
 #[derive(Clone, Debug, Default)]
 pub struct W25StrictStabPairs {
@@ -937,8 +936,7 @@ impl CsrCode {
             .unwrap_or(usize::MAX)
             .saturating_sub(1);
 
-        // `W6-G` (`A9a`, `docs/proposals/algebra_protocols.md §13.1`, `Cond A9a-1`):
-        // Zero-trust disjoint check-orbit folded mod-2 parity cuts (`<= 64` blocks).
+        // Build mod-2 parity cuts from at most 64 disjoint check orbits.
         let (a9_active, a9_num_blocks, a9_block_of) =
             compute_a9_blocks(n, m, n_words, &prob.checks, &hr_off, &hr_cols, &generators);
 
@@ -1990,7 +1988,6 @@ impl CsrCode {
         };
     }
 
-    /// Wave 25 `#05` (`out05_cpm_coset_a8.md` + `Cond W25-INT-07/08`):
     /// Build `O(1)` slack-filtered 2-row stabilizer strict-drop & saturation-blocking index
     /// from pre-`S2` `s3_code` STRICTLY under full-search coverage (`!use_a1b_sector &&
     /// anchor_site == 0 && !is_anchor_subproblem && n <= 4096 && g <= 4096`).
@@ -2261,7 +2258,6 @@ impl CsrCode {
         }
     }
 
-    /// Wave 27 `W27-BH.1` + `W27-BL` + Wave 28 Stage-2 (`#82` Astra Max):
     /// Upgrade `S87` via generator subsets AND `O(n)` cycle-walk subgroup-divisor powers `p^d`
     /// (`d | ord(p)`, `max_nullity = 8`, `ker_len <= 256`), strictly improving on any incumbent
     /// `(rank, covers_all_n, k_groups)` while keeping `self.cpm_*` and `self.generators` untouched.
@@ -2269,7 +2265,6 @@ impl CsrCode {
         self.w28_upgrade_tables(true, false, false);
     }
 
-    /// Wave 27 `W27-BI.2` + `W27-BL` + Wave 28 Stage-2 (`#82` Astra Max):
     /// Divisor-power (`d in 1..=64`, `d | ord(p)`) zero-trust `A9a` fine-block upgrade
     /// (`<= 64` disjoint `row_basis`-verified check-orbit parity blocks, plus conservative handoff
     /// from redundant `1_n`-only `K=2` `S87` iff `>= 4` disjoint `A9a` blocks strictly improve).
@@ -2277,10 +2272,8 @@ impl CsrCode {
         self.w28_upgrade_tables(false, true, false);
     }
 
-    /// Wave 28 Stage-2 (`#82` Astra Max): Combined `S87` + `A9a` upgrade sharing one `W28RowMap`
-    /// and cached per-permutation `row_actions` with zero `F2Basis` builds on clean check matrices
-    /// (100.000% mathematically equivalent to sequential `upgrade_s87_from_subsets_w26` +
-    /// `upgrade_a9_blocks_w26`).
+    /// Update both parity tables with one `W28RowMap` and cached row actions for each
+    /// permutation. The shared computation gives the same tables as the two separate updates.
     pub(crate) fn upgrade_s87_and_a9_w26(&mut self) {
         self.w28_upgrade_tables(true, true, false);
     }
@@ -4219,9 +4212,8 @@ mod w27_bl_tests {
 }
 
 // ============================================================================
-// Addendum 18h `Wave BB-2` (`+bbc2`, `Astra Max #126`):
-// `Theorem BB-AnchorCoset.1` (complement logical absence) &
-// `Theorem BB-Quotient32.1` (`u32` 32-group `row(H_X) \cap span(Fibers)`).
+// The `+bbc2` routines certify absence of complement logicals and build up to 32
+// fiber parity equations in the row space of H_X.
 // ============================================================================
 
 fn bbc2_packed_rows_ok(rows: &[Vec<u64>], n: usize) -> bool {

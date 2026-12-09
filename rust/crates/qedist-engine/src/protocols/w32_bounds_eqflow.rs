@@ -1,5 +1,5 @@
 //! Wave 32 `W32-B4a` (`--w32-eq-flow` / `+w32eqflow`):
-//! Monotone Pure-`H_X` Satisfied-Pair `EqFlow` `D4` Augmentation + Astra-LP Zero-Double-Count
+//! Monotone pure-`H_X` satisfied-pair `EqFlow` `D4` augmentation and disjoint
 //! Parity-Component Unused-Capacity Prune (`T_4 + sum_C E_C > 4 * B_eff`).
 //!
 //! Mathematical proof (100% pure `H_X`, zero double-counting):

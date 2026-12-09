@@ -1,6 +1,8 @@
 //! Wave 31 `W31-K3` (`--w31-soa-align` / `+w31soaalign`):
 //! 64-byte cache-line-aligned SoA bitboards (`AlignedU64Buf`) + aligned SIMD copy/mask helpers +
-//! idle-aware adaptive `split_mask` work-stealing cadence (exact `100.000% nodes(T) == nodes(1)`!).
+//! idle-aware polling for work stealing. Transferring a branch assigns its remaining
+//! options to one worker. When a worker finds a witness, early termination can change
+//! both the first witness and the number of nodes visited.
 //!
 //! Safety & Alignment Guarantee:
 //! - `AlignedU64Buf` stores `Vec<Line64>` where `#[repr(C, align(64))] struct Line64([u64; 8])`.
@@ -275,9 +277,9 @@ pub fn aligned_copy_words(dst: &mut AlignedU64Buf, src: &AlignedU64Buf, nw: usiz
     }
 }
 
-/// Compute idle-aware adaptive `split_mask` (`W31-K3`, `100.000% nodes(T) == nodes(1)`):
-/// - When `last_saw_idle == true`: check every `8` ticks (`mask = 7`) for 4x faster tail rescue!
-/// - When `last_saw_idle == false`: check every `64` ticks (`mask = 63`) to halve shared-atomic polling!
+/// Compute the polling mask from the most recently observed worker state.
+/// - After seeing an idle worker, poll every 8 ticks (`mask = 7`).
+/// - Otherwise, poll every 64 ticks (`mask = 63`).
 #[inline(always)]
 pub fn adaptive_split_mask(w31_soa_align: bool, w20_cpu_opt: bool, last_saw_idle: bool) -> u32 {
     if w31_soa_align {
@@ -293,7 +295,7 @@ pub fn adaptive_split_mask(w31_soa_align: bool, w20_cpu_opt: bool, last_saw_idle
     }
 }
 
-/// Compute adaptive peel burst cap under `W31-K3` (`100.000% nodes(T) == nodes(1)`).
+/// Choose the maximum number of subtrees to peel in one work-sharing step.
 #[inline(always)]
 pub fn adaptive_max_peels(
     w31_soa_align: bool,
@@ -395,9 +397,9 @@ mod tests {
         use qedist_core::code::Sector;
         use qedist_core::lp::SectorProblem;
 
-        // Build a synthetic 24-qubit hypergraph/CSS-style parity-check problem with known structure
-        // and verify `w28-base` vs `w28-base+w31v4simd+w31sparserw+w31soaalign` at T=1 and T=4
-        // produce 100.000% identical `status`, `witness`, and `nodes`!
+        // Compare the base and optimized configurations on a 24-qubit parity-check example.
+        // With one and four threads, check the verdict at both cutoffs.
+        // Compare search-node counts only when the run excludes the cutoff.
         let n = 24usize;
         let raw_checks: &[&[usize]] = &[
             &[0, 1, 2, 3, 4, 5],

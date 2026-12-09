@@ -2,13 +2,8 @@
 //! Pure-Bitboard 3-Plane Quarter-Integer (`SCALE = 4`) `K=5`-Hop Augmenting-Chain
 //! Parity-Cut Dual + 4-Popcount `Top-b` + 2-Op Bitboard `RC-0`.
 //!
-//! Strictly implements:
-//! - `docs/proposals/search_protocols.md §23–§24` (`Cond D4-1..8`)
-//! - `docs/proposals/hardware_architecture_w8.md §2` (`Cond W8-HW-1`, `Cond W8-HW-1b`, `Cond W8-HW-3b`)
-//! - `verify/soundness_audit.md §10–§11`
-//!
-//! Wave 8 (`W8-B1` + `W8-C1`) upgrades (`~3.5x–6x` faster `S12-D4`):
-//! 1. 2-phase branchless AVX-512 `vpopcntq` `dense_col_at_most_one` (`~6` cycles vs `~50` cycles).
+//! Bitboard implementation of the `S12-D4` bound:
+//! 1. Two-phase AVX-512 `vpopcntq` implementation of `dense_col_at_most_one`.
 //! 2. Fused single-pass `vc(q0)` BFS entry (`bfs_head == 0` 1-hop fast path, zero `nb*` copy).
 //! 3. Pure const `0..DW` loops via `as_arr::<DW>(&state.free_mask)` (zero `if w < nw` branches).
 //! 4. Unified `for deg in state.minavail..=code.max_row` -> `ov_cnt`-bucketed check order
@@ -62,7 +57,7 @@ fn d4_add_word(b0: &mut u64, b1: &mut u64, b2: &mut u64, a: u64) {
     *b1 ^= c0;
 }
 
-/// Wave 29 Stage-2 (`Astra Max #113`): zero-copy in-place chain commit step on `(tb0, tb1, tb2)`.
+/// Zero-copy in-place chain commit step on `(tb0, tb1, tb2)`.
 /// Collision check precedes all writes so a failing step leaves `tb0/tb1/tb2` untouched.
 #[inline(always)]
 fn d4_dense_chain_step<const DW: usize>(
@@ -111,7 +106,7 @@ fn d4_dense_chain_step<const DW: usize>(
     true
 }
 
-/// Wave LP-4 (`+lpd4zmm`, `handoff_lp4 §2.3`): zero-STLF 2-ZMM AVX-512F helpers for `DW in {12, 16}`
+/// `+lpd4zmm` AVX-512F helpers for `DW in {12, 16}` using two ZMM registers
 /// (baseline AVX-512F + AVX2 ONLY: 0 `avx512vl/bw/dq`, 0 `kmov*`, 0 `_mm512_mask*`, 0 closures).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f")]
@@ -1494,7 +1489,6 @@ unsafe fn run_s12_d4_dense<const Q: usize, const DW: usize>(
 
                     // Sequential overflow-safe chain commit (`Cond D4-2`)!
                     if use_fixed_d4 && use_m6_journal && DW >= 24 && DW <= 48 {
-                        // `W25-CPU-Deep-Final` Module `M6` (`G06-2` + `#209` Astra Ultra zero-memset):
                         // `tb0..2` is already a per-`row` trial copy discarded on `ok = false; break 'ov;`!
                         // Mutate `tb0..2` directly in-place across `si in (0..slen).rev()` (`0 B` stack copy/memset!).
                         for si in (0..slen).rev() {
@@ -3094,7 +3088,7 @@ fn run_s12_d4_dense_nw_scalar<const DW: usize>(
     }
 }
 
-/// Wave 14 `W14-CPU-1d` (`#552`) + Wave 29 (`Astra Max #113`): Per-`DW` 5-tier `#[inline(never)]`
+/// Per-`DW` five-tier `#[inline(never)]`
 /// `#[target_feature]` dispatch for dense `S12-D4` with runtime `probe_only: bool` (`-50%` L1i)!
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
