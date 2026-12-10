@@ -34,6 +34,20 @@ def load_input(path):
     return load_lp(document) if document.get('schema') == 'cssdist.lp.v1' else CSSCode(document)
 
 
+def _exit_code(action, result):
+    if result.get('status') == 'ERROR':
+        return 2
+    if action in ('certify', 'audit', 'certify-stabilizer', 'audit-stabilizer',
+                  'certify-circuit', 'audit-circuit'):
+        # A witness can close the audited interval even if the search stopped early.
+        if result['exact_distance'] is not None:
+            return 0
+        return {'CERTIFIED_INTERVAL': 0, 'EXCLUDED': 0, 'WITNESS_FOUND': 10,
+                'INCOMPLETE': 75}[result['status']]
+    # Calibration and portable audits report on their own operation.
+    return 0
+
+
 def write_new_pair(first, second):
     """Publish both outputs with exclusive creation. Undo our first link if the second fails."""
     if first[0].resolve() == second[0].resolve():
@@ -335,9 +349,10 @@ def main(argv=None):
                              stop_on_witness=args.stop_on_witness,
                              proposed_additions=args.proposed_additions, memory_mib=args.memory_mib,
                              large_capacity=args.large_capacity)
+        exit_code = _exit_code(args.action, result)
         print(json.dumps(result, indent=2))
-        return {'INCOMPLETE': 75, 'WITNESS_FOUND': 10, 'ERROR': 2}.get(result.get('status'), 0)
-    except (ValueError, KeyError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
+        return exit_code
+    except (ValueError, KeyError, OSError, EOFError, tarfile.TarError, subprocess.SubprocessError) as exc:
         print(json.dumps({'status': 'ERROR_NO_NEW_LOWER_BOUND', 'error': str(exc)}), file=sys.stderr)
         return 2
 

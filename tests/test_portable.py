@@ -81,11 +81,13 @@ class PortableTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'checksum'):
                 audit_bundle(root/'corrupt.tar.gz')
             def false_result(contents):
-                m=json.loads(contents['MANIFEST.json']);m['audited_result']['exact_distance']=99
+                m=json.loads(contents['MANIFEST.json'])
+                m['audited_result'][field] = value
                 contents['MANIFEST.json']=json_bytes(m)
-            rewrite_archive(root/'original.tar.gz',root/'false.tar.gz',false_result)
-            with self.assertRaisesRegex(ValueError,'fresh audit'):
-                audit_bundle(root/'false.tar.gz')
+            for field, value in [('exact_distance', 99), ('cutoff', 2.0)]:
+                rewrite_archive(root/'original.tar.gz',root/'false.tar.gz',false_result)
+                with self.assertRaisesRegex(ValueError,'fresh audit'):
+                    audit_bundle(root/'false.tar.gz')
 
     def test_traversal_and_duplicate_members_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

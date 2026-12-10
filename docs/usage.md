@@ -93,27 +93,34 @@ have different completeness requirements.
 
 ## Results and exit status
 
-| Exit code | Outcome |
+Python (`qedist certify`, `certify-stabilizer`, and `certify-circuit`) and Rust (`qedist-cli certify`) use the same exit codes for search results. Direct Python run audits return the code for the result they verify.
+
+| Exit code | Certification outcome |
 |---|---|
-| 0 | Exact distance or completed certified interval. |
-| 10 | Witness found without a matching completed lower bound. |
-| 75 | Incomplete required search. |
-| 2 | Invalid input, incompatible records or execution failure. |
+| 0 | The solver reports an exact distance for the requested scope, or it completed the assigned exclusion. |
+| 10 | The solver found a verified witness and the reported distance remains open. |
+| 75 | The search stopped with work remaining and the distance is still open. This includes a budget stop or a saved Rust frontier checkpoint. |
+| 2 | The input or options are invalid, records are incompatible, or execution failed. |
+
+A result with a non-null `exact_distance` returns `0`, including when a witness closes a previously established lower bound. A completed Rust shard also returns `0`. Its `coverage_scope` identifies the part it searched, and `distance_scope` identifies the code or sector to which the reported bounds apply.
+
+Scripts written for the earlier Rust CLI may expect `0` for every witness and saved frontier. Handle `10` when collecting upper bounds and `75` when scheduling unfinished work. With `--json`, a saved frontier reports `status: checkpointed` and its path in `frontier_ckpt_out`.
 
 A weight-one witness is already exact for a code with `k>0`. A verified parity
 certificate can also tighten the effective cutoff. The requested cutoff and
 physical certificate remain in the records; the audit checks the reduction.
 
-Each run preserves physical inputs, immutable configuration, native sources,
+Each Python campaign preserves physical inputs, immutable configuration, native sources,
 build identity, executable, transcripts, attempts and witnesses. Recompute the
 bounds with `qedist audit RUN_DIRECTORY` for CSS or LP runs, with
 `qedist audit-stabilizer RUN_DIRECTORY` for general stabilizer runs, and with
 `qedist audit-circuit RUN_DIRECTORY` for circuit runs. Inspect
 `distance_lower_bound`, `distance_upper_bound` and `exact_distance` in the output.
 A circuit result can have `status: EXCLUDED` and a non-null `exact_distance`
-when the exclusion and a checked witness give matching bounds. A
-`WITNESS_FOUND` result returns exit code 10, including when reproduced by an
-audit. Copy the complete directory when transferring a campaign.
+when the exclusion and a checked witness give matching bounds. Copy the complete
+directory when transferring a campaign. For an exported archive,
+`qedist audit-bundle` returns `0` when the bundle passes verification. Read the
+enclosed result for the distance bounds.
 
 A `.running.lock` prevents simultaneous writers. Remove a stale lock only after
 confirming the original writer has stopped. Keep failed and timed-out attempts:
@@ -170,16 +177,18 @@ Run these commands from the repository root. The first inspects the code and loo
 
 **Bounds and results.** The JSON field `distance_scope` identifies the distance requested. For `--sector auto` (the default) or `both`, its value is `"code"` and `exact_distance` refers to the smaller of the X and Z distances. This also applies when the solver can infer one sector from a verified exchange. With `--sector x` or `z`, the scope is `"x"` or `"z"` and the value refers to that sector alone. For example, the three-qubit bit-flip code returns 3 for X, 1 for Z, and 1 for the whole code.
 
-Choose either a fixed inclusive `--cutoff W` or an `--exact` search. A full exclusion through `W` proves a lower bound of `W + 1`. A verified logical witness gives an upper bound at its physical weight. A non-null `exact_distance` means those bounds meet for the requested code or CSS sector.
+Choose either a fixed inclusive `--cutoff W` or an `--exact` search. A full exclusion through `W` proves a lower bound of `W + 1`. The result retains the lightest verified witness available for the requested distance. For example, the bundled 20-qubit LP code supplies a weight-3 Z witness. Excluding both sectors through weight 2 certifies code distance 3. When running sectors separately, take the smaller of their certified lower bounds to obtain a bound for the whole code.
+
+`status` records how the search ended. When a physical witness is available, `witness_source` records whether it came from the input (`supplied`), the search (`search`), a disjoint-dual certificate (`disjoint_dual`), or search preparation (`upper_witness`). An exclusion can therefore report a witness heavier than its cutoff. Read `exact_distance` to see whether the bounds meet, even if the search stopped early.
 
 `coverage_scope` describes the portion of that search assigned to this run. Its values are `full`, `shard`, `cleanstrip` (one chosen CleanStrip subproblem), and `shard_cleanstrip`. The sole shard `0/1` has full shard coverage. `last_excluded_cutoff` applies to the reported portion. For example, if one of eight shards excludes through 3, establishing a distance of at least 4 by sharding requires the other seven exclusions at the same cutoff with the same search settings. A restricted CleanStrip search likewise needs its complementary subproblems. `distance_lower_bound` reports a bound established for the entire requested `distance_scope`. At the final cutoff, `sectors_planned`, `sectors_searched`, and `sectors_completed` distinguish the planned subproblems, those actually dispatched, and those excluded. `sectors_inherited`, when present, identifies earlier work recovered from a checkpoint.
 
 **Parallel runs and resume.** Use `--threads N` for workers within a process and `--shard i/M` for shard `i` of `M`, numbered from zero. Set a wall-time budget with `--timeout SEC`. The solver checks the clock during search. A dense matrix operation already in progress can finish after the deadline. For a DFS node budget, `--node-cap N` shares the allowance among the workers on each subproblem. An incomplete run records its `stop_reason`. For a fixed cutoff, save completed work with `--checkpoint FILE` and continue with `--resume FILE`.
 
-To save the remaining search frontier after a time slice, instead add `--frontier-ckpt-out slice1.bin --frontier-ckpt-secs N` to the fixed-cutoff command. If work remains when the snapshot is written, the process exits successfully with status `checkpointed`. To finish, run the same search with `--resume-frontier slice1.bin`. To take a second slice, also supply `--frontier-ckpt-out slice2.bin --frontier-ckpt-secs N`. Each slice uses a new invocation and a different output path from its resume input. Select one checkpoint format per run.
+To save the remaining search frontier after a time slice, add `--frontier-ckpt-out slice1.bin --frontier-ckpt-secs N` to the fixed-cutoff command. If it saves unfinished work, the solver reports `checkpointed`. It returns `75` if the distance is still open and `0` if the available bounds already establish the exact distance. Resume with `--resume-frontier slice1.bin`. To take a second slice, also supply `--frontier-ckpt-out slice2.bin --frontier-ckpt-secs N`. Each slice uses a new invocation and a different output path from its resume input. Select one checkpoint format per run.
 
 At the final cutoff, `progress_pct` measures the fraction of frontier roots completed for subproblems already dispatched. Consult `sectors_planned` and `sectors_completed` to see which subproblems remain. `frontier_ckpt_tasks` counts the pieces saved for the next run. One unfinished root can produce multiple saved pieces.
 
-**Version and timings.** The Rust result includes `solver_version` and `matrix_sha256`, a fingerprint of the physical input using the benchmark catalogue's convention. Run `qedist-cli --version` to check a binary. `wall_s` measures elapsed time. `cpu_user_s`, `cpu_sys_s`, and `cpu_utilization_pct` are reported when Linux process counters are available. On platforms without these counters, including macOS, those JSON fields are `null`.
+**Version and timings.** The Rust result includes `solver_version` and `matrix_sha256`, a fingerprint of the physical input using the benchmark catalogue's convention. Run `./rust/target/release/qedist-cli --version` from the checkout to check the quickstart binary. `wall_s` measures elapsed time. `cpu_user_s`, `cpu_sys_s`, and `cpu_utilization_pct` are reported when Linux process counters are available. On platforms without these counters, including macOS, those JSON fields are `null`.
 
 The Rust benchmark reports give per-code cutoffs, timings and outcomes. [50-code paired comparison](../rust/benchmarks/qedist_50code_paired.md) · [Four-core survey](../rust/benchmarks/bench_100_lt2k_osg4c_results.md) · [Sixteen-core runs](../rust/benchmarks/bench_100_lt2k_heavy16_results.md)

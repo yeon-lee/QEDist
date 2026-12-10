@@ -5,7 +5,8 @@ from pathlib import Path
 import time
 
 from .circuit import DetectorModel, METRIC
-from .circuit_run import build_circuit, _checked_decision, _native_receipt, _verify_command, _write_manifest
+from .circuit_run import (build_circuit, _checked_decision, _distance_bounds, _native_receipt,
+                          _verify_command, _write_manifest)
 from .circuit_window_search import detector_layer_ids, window_model, window_plan
 from .code import json_bytes
 
@@ -62,22 +63,16 @@ def _decide(source, config, plan, build, get_receipt):
         completed += 1
 
     representatives = plan['representatives']
-    lower = None
     if checked:
         status = 'WITNESS_FOUND'
-        if any(w['weight'] == 1 for w in checked):
-            lower = 1  # The empty pattern has zero observable parity.
     elif completed == len(representatives):
-        status, lower = 'EXCLUDED', cutoff + 1
+        status = 'EXCLUDED'
     else:
         status = 'INCOMPLETE'
-    upper = min((w['weight'] for w in known + checked), default=None)
-    if lower is not None and upper is not None and lower > upper:
-        raise ValueError('Window exclusion contradicts a checked source witness')
+    bounds = _distance_bounds(status, cutoff, known + checked)
     result = {'schema': 'qedist.circuit-window-result.v1', 'metric': METRIC, 'status': status,
               'input_fingerprint': source.fingerprint, 'cutoff': cutoff,
-              'distance_lower_bound': lower, 'distance_upper_bound': upper,
-              'exact_distance': upper if upper == lower else None, 'checked_witnesses': checked,
+              **bounds, 'checked_witnesses': checked,
               'window_layers': plan['window_layers'], 'max_fault_span': plan['max_fault_span'],
               'windows_covered_by_plan': len(plan['windows']), 'representatives_required': len(representatives),
               'representatives_excluded': completed, 'roots_required': sum(r['root_end'] for r in representatives),

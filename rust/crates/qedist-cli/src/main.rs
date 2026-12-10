@@ -340,6 +340,20 @@ struct ExchangePlanBinding {
     cert: qedist_core::SectorExchangeCert,
 }
 
+impl ExchangePlanBinding {
+    fn direction_from(&self, sector: Sector) -> qedist_core::ExchangeDirection {
+        use qedist_core::ExchangeDirection::{Forward, Inverse};
+        if sector == self.solved_sector {
+            self.direction
+        } else {
+            match self.direction {
+                Forward => Inverse,
+                Inverse => Forward,
+            }
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct CertifyOutput {
     solver_version: &'static str,
@@ -389,6 +403,8 @@ struct CertifyOutput {
     distance_upper_bound: Option<usize>,
     witness: Option<Vec<usize>>,
     witness_sector: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    witness_source: Option<&'static str>,
     witness_verified: bool,
     kernel_even: bool,
     isa_level: String,
@@ -426,7 +442,10 @@ fn print_usage() {
          qedist-cli certify --hx <hx.mtx> --hz <hz.mtx> [--exact | --cutoff <W>] [OPTIONS]\n  \
          qedist-cli inspect <code.json> [--profile css|lp] [--discover-symmetry]\n\n\
          Use both or auto for a whole-code search. A verified X/Z exchange can cover both sectors.\n\
-         A shard or interrupted run may return only a bound.\n\n\
+         A shard or interrupted run may return only a bound.\n\
+         Certification returns 0 for an exact distance or a completed assigned exclusion,\n\
+         10 for a witness giving only an upper bound, 75 for unfinished work with an open distance,\n\
+         and 2 for an error.\n\n\
          Options:\n  \
            --version, -V               Print the Rust CLI version\n  \
            --period <P>                Cyclic block length for sparse matrix inputs (default: 1)\n  \
@@ -1423,22 +1442,31 @@ fn check_distance_bounds(lower: Option<usize>, upper: Option<usize>) -> Result<(
 }
 
 fn certify_css_exact_distance(
-    exact_search: bool,
-    cutoff: Option<usize>,
-    sharded: bool,
-    resumed: bool,
     witness_weight: Option<usize>,
     certified_lower_bound: Option<usize>,
 ) -> Option<usize> {
-    let w = witness_weight?;
-    if (exact_search && cutoff.is_none() && !sharded && !resumed)
-        || w == 1
-        || certified_lower_bound == Some(w)
-    {
-        Some(w)
-    } else {
-        None
-    }
+    witness_weight.filter(|&w| w == 1 || certified_lower_bound == Some(w))
+}
+
+type PhysicalWitness = (Vec<usize>, Sector);
+
+// Retain the physical support of bounds computed while planning searches.
+fn upper_witness(code: &CSSCode, sector: Sector) -> Option<PhysicalWitness> {
+    code.upper_witness(sector).map(|v| (v.support(), sector))
+}
+
+fn shortest_supplied_witness(code: &CSSCode, sectors: &[Sector]) -> Option<PhysicalWitness> {
+    sectors
+        .iter()
+        .flat_map(|&sector| {
+            let words = match sector {
+                Sector::X => &code.known_witnesses_x,
+                Sector::Z => &code.known_witnesses_z,
+            };
+            words.iter().map(move |word| (word, sector))
+        })
+        .min_by_key(|(word, _)| word.weight())
+        .map(|(word, sector)| (word.support(), sector))
 }
 
 #[derive(Default)]
@@ -1448,7 +1476,7 @@ struct CutoffExecution {
     inherited: Vec<String>,
     stop_reason: Option<&'static str>,
     checkpoint_remaining_tasks: Option<u64>,
-    verified_upper: Option<usize>,
+    upper_witness: Option<PhysicalWitness>,
 }
 
 fn run_single_cutoff(
@@ -1472,29 +1500,6 @@ fn run_single_cutoff(
         total_start,
         None,
     )
-}
-
-fn verified_witness_distance_fields(
-    ok: bool,
-    d: usize,
-    exact_search: bool,
-    cutoff: Option<usize>,
-    sharded: bool,
-    resumed: bool,
-    certified_lower_bound: Option<usize>,
-) -> (Option<usize>, Option<usize>, Option<usize>) {
-    if !ok {
-        return (None, None, None);
-    }
-    let exact = certify_css_exact_distance(
-        exact_search,
-        cutoff,
-        sharded,
-        resumed,
-        Some(d),
-        certified_lower_bound,
-    );
-    (Some(d), Some(d), exact)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2388,16 +2393,10 @@ where
         && cleanstrip_mode == CleanStripSector::Off
         && anchor_certs.iter().all(|c| c.is_none());
     let task_order: Vec<usize> = if enable_xz_reorder && code.n <= 4096 {
-        let ub_x = code
-            .upper_witness(Sector::X)
-            .map(|v| v.weight())
-            .unwrap_or(usize::MAX);
-        let ub_z = code
-            .upper_witness(Sector::Z)
-            .map(|v| v.weight())
-            .unwrap_or(usize::MAX);
-        execution.verified_upper = [ub_x, ub_z].into_iter().filter(|&w| w < usize::MAX).min();
-        if ub_z < ub_x {
+        let x = upper_witness(code, Sector::X);
+        let z = upper_witness(code, Sector::Z);
+        execution.upper_witness = x.into_iter().chain(z).min_by_key(|(sup, _)| sup.len());
+        if matches!(execution.upper_witness, Some((_, Sector::Z))) {
             let mut ord = Vec::with_capacity(tasks.len());
             for (i, t) in tasks.iter().enumerate() {
                 if t.problem.sector == Sector::Z {
@@ -3283,21 +3282,13 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             }
         } else if let (Some(lb), Some(ref eb)) = (am3a_lb_effective, &exchange_binding) {
             if let Some(cert) = am3a_cert_for(eb.solved_sector, &am3a_cert_x, &am3a_cert_z) {
-                let rev_dir = match eb.direction {
-                    qedist_core::ExchangeDirection::Forward => {
-                        qedist_core::ExchangeDirection::Inverse
-                    }
-                    qedist_core::ExchangeDirection::Inverse => {
-                        qedist_core::ExchangeDirection::Forward
-                    }
-                };
                 if cert.min_dual_witness.len() == lb {
                     if let Ok((mapped, to_sec)) = qedist_core::transfer_witness_via_exchange(
                         &code,
                         &eb.cert,
                         &cert.min_dual_witness,
                         cert.dual_sector,
-                        rev_dir,
+                        eb.direction_from(cert.dual_sector),
                     ) {
                         if to_sec == eb.solved_sector && mapped.len() == lb {
                             am3a_direct_closure = Some((
@@ -3899,7 +3890,8 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
 
     let mut execution = CutoffExecution::default();
     let mut last_excluded_cutoff = None;
-    let mut ladder_upper = None;
+    let supplied_witness = shortest_supplied_witness(&orig_code, &raw_requested_sectors);
+    let mut ladder_witness = None;
     let direct_certificate = am3a_direct_closure.is_some();
     let mut tier_decision_out: Option<TierDecision> = None;
 
@@ -4134,12 +4126,16 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         )?;
         (w, st, eff, ke, stats, cf, tf, wit, eff_chain)
     } else {
-        let upper = sectors
+        ladder_witness = sectors
             .iter()
-            .filter_map(|&s| code.upper_witness(s).map(|v| v.weight()))
+            .filter_map(|&sector| upper_witness(&code, sector))
+            .min_by_key(|(sup, _)| sup.len());
+        let upper = [&ladder_witness, &supplied_witness, &am3a_best_wit_req]
+            .into_iter()
+            .flatten()
+            .map(|(sup, _)| sup.len())
             .min()
             .unwrap_or(code.n);
-        ladder_upper = Some(upper);
         let mut total_stats = SolverStats::default();
         let mut cur_w = am3a_lb_effective.unwrap_or(1).max(1);
         let mut final_st = SearchStatus::Excluded;
@@ -4314,63 +4310,55 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         None
     };
     let certified_lb = am3a_certified_lb_out.max(exhaustive_lb);
-    let supplied_upper = raw_requested_sectors
-        .iter()
-        .flat_map(|sector| match sector {
-            Sector::X => &orig_code.known_witnesses_x,
-            Sector::Z => &orig_code.known_witnesses_z,
-        })
-        .map(BitVec::weight)
-        .min();
-    // Every nonzero logical class has a representative supported on at most n qubits.
-    let known_upper = [Some(code.n), supplied_upper, ladder_upper, execution.verified_upper]
-        .into_iter().flatten().min();
-    check_distance_bounds(certified_lb, known_upper)?;
-    let (wit_sup, wit_sec, wit_wt, dist_ub, exact_d, wit_verified) = match witness {
-        Some((sup, sec)) => {
-            // Verify each returned witness against the original physical checks, including after a basis change.
-            let mut ok = orig_code.verify_witness_support_within_cutoff(&sup, sec, final_cutoff);
-            if ok {
-                if let Some(ref eb) = exchange_binding {
-                    ok = match qedist_core::transfer_witness_via_exchange(
-                        &code,
-                        &eb.cert,
-                        &sup,
-                        sec,
-                        eb.direction,
-                    ) {
-                        Ok((mapped, to_sec)) => orig_code.verify_witness_support_within_cutoff(
-                            &mapped,
-                            to_sec,
-                            final_cutoff,
-                        ),
-                        Err(_) => false,
-                    };
-                }
-            }
-            if !ok {
+    // A search or direct-certificate hit must satisfy the cutoff it claims to meet.
+    // Independently supplied supports and upper bounds from planning can exceed it.
+    if let Some((sup, sec)) = &witness {
+        if !raw_requested_sectors.contains(sec)
+            || !orig_code.verify_witness_support_within_cutoff(sup, *sec, final_cutoff)
+        {
+            return Err(format!(
+                "invalid physical {} witness at cutoff {} (weight {})",
+                sec.as_str(), final_cutoff, sup.len()
+            ));
+        }
+    }
+    let hit_source = if direct_certificate { "disjoint_dual" } else { "search" };
+    // Prefer the supplied support on equal weights so its provenance is reproducible.
+    let best = [
+        ("supplied", supplied_witness),
+        (hit_source, witness),
+        ("disjoint_dual", am3a_best_wit_req),
+        ("upper_witness", ladder_witness),
+        ("upper_witness", execution.upper_witness),
+    ]
+    .into_iter()
+    .filter_map(|(source, wit)| wit.map(|w| (source, w)))
+    .min_by_key(|(_, (sup, _))| sup.len());
+    let (wit_sup, wit_sec, wit_source) = match best {
+        Some((source, (sup, sec))) => {
+            if !raw_requested_sectors.contains(&sec) || !orig_code.verify_witness_support(&sup, sec) {
                 return Err(format!(
-                    "final witness verification or sector-exchange transfer failed (weight={}, cutoff={}, sector={})",
-                    sup.len(),
-                    final_cutoff,
+                    "{source} physical {} witness failed original CSS verification",
                     sec.as_str()
                 ));
             }
-            let d = sup.len();
-            check_distance_bounds(certified_lb, Some(d))?;
-            let (wt_out, ub_out, exact) = verified_witness_distance_fields(
-                ok,
-                d,
-                args.exact_search,
-                args.cutoff,
-                partial_shard || partial_cleanstrip,
-                args.resume_frontier_path.is_some(),
-                certified_lb,
-            );
-            (Some(sup), Some(sec.as_str().to_string()), wt_out, ub_out, exact, ok)
+            if let Some(ref eb) = exchange_binding {
+                let direction = eb.direction_from(sec);
+                let (mapped, to_sec) = qedist_core::transfer_witness_via_exchange(
+                    &code, &eb.cert, &sup, sec, direction,
+                )?;
+                if !orig_code.verify_witness_support(&mapped, to_sec) {
+                    return Err("transferred physical witness failed original CSS verification".into());
+                }
+            }
+            (Some(sup), Some(sec.as_str().to_string()), Some(source))
         }
-        None => (None, None, None, None, None, false),
+        None => (None, None, None),
     };
+    let wit_wt = wit_sup.as_ref().map(Vec::len);
+    // A nonzero logical class has a representative on at most n qubits.
+    check_distance_bounds(certified_lb, Some(wit_wt.unwrap_or(code.n)))?;
+    let exact_d = certify_css_exact_distance(wit_wt, certified_lb);
     let sector_exchange_cert_out = exchange_binding.as_ref().map(|eb| SectorExchangeOutput {
         mode: eb.cert.mode.as_str().to_string(),
         solved_sector: eb.solved_sector.as_str().to_string(),
@@ -4495,10 +4483,11 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
         status: status_str.to_string(),
         exact_distance: exact_d,
         witness_weight: wit_wt,
-        distance_upper_bound: dist_ub,
+        distance_upper_bound: wit_wt,
         witness: wit_sup,
         witness_sector: wit_sec,
-        witness_verified: wit_verified,
+        witness_source: wit_source,
+        witness_verified: wit_wt.is_some(),
         kernel_even,
         isa_level: isa.as_str().to_string(),
         completed_frontier_tasks,
@@ -4552,6 +4541,14 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
             out.exact_distance,
             out.witness_verified
         );
+        if let (Some(support), Some(sector), Some(source)) =
+            (&out.witness, &out.witness_sector, out.witness_source)
+        {
+            println!(
+                "  distance_upper_bound={} witness_sector={sector} witness_source={source} witness={support:?}",
+                support.len()
+            );
+        }
     }
 
     #[cfg(feature = "midtree_forensics")]
@@ -4570,10 +4567,10 @@ fn run_certify(args: CertifyArgs) -> Result<ExitCode, String> {
     }
 
     Ok(match status {
-        SearchStatus::Excluded | SearchStatus::Witness | SearchStatus::Checkpointed => {
-            ExitCode::SUCCESS
-        }
-        SearchStatus::Incomplete => ExitCode::from(75),
+        _ if out.exact_distance.is_some() => ExitCode::SUCCESS,
+        SearchStatus::Excluded => ExitCode::SUCCESS,
+        SearchStatus::Witness => ExitCode::from(10),
+        SearchStatus::Incomplete | SearchStatus::Checkpointed => ExitCode::from(75),
     })
 }
 
@@ -6360,27 +6357,10 @@ mod css_cli_tests {
 
     #[test]
     fn w5_seal0_witness_cutoff_and_exact_distance_labeling_and_pinned_orb_error() {
-        // 1. Fixed-cutoff CSS witness emits exact_distance=None unless d==1 or certified LB>=d.
-        assert_eq!(
-            certify_css_exact_distance(false, Some(5), false, false, Some(3), None),
-            None
-        );
-        assert_eq!(
-            certify_css_exact_distance(true, None, true, false, Some(3), None),
-            None
-        );
-        assert_eq!(
-            certify_css_exact_distance(true, None, false, false, Some(3), None),
-            Some(3)
-        );
-        assert_eq!(
-            certify_css_exact_distance(false, Some(5), false, false, Some(1), None),
-            Some(1)
-        );
-        assert_eq!(
-            certify_css_exact_distance(false, Some(5), false, false, Some(3), Some(3)),
-            Some(3)
-        );
+        assert_eq!(certify_css_exact_distance(Some(3), None), None);
+        assert_eq!(certify_css_exact_distance(Some(1), None), Some(1));
+        assert_eq!(certify_css_exact_distance(Some(3), Some(3)), Some(3));
+        assert_eq!(certify_css_exact_distance(None, Some(3)), None);
 
         // 2. lift_and_verify_witness MUST fail closed if physical witness weight exceeds cutoff!
         let hx = vec![vec![0, 2, 4, 6], vec![1, 2, 5, 6], vec![3, 4, 5, 6]];
@@ -6443,18 +6423,6 @@ mod css_cli_tests {
         assert!(
             run_sector_problem_by_name("P0", &prob, &cfg_bare).is_err(),
             "pinned bank IDs alone (Tier0 + CleanStrip Off + no W35 flags) MUST return Err on P0"
-        );
-
-        // 4. Formatter helper MUST NEVER emit distance_upper_bound or exact_distance when ok=false!
-        assert_eq!(
-            verified_witness_distance_fields(false, 3, true, None, false, false, Some(3)),
-            (None, None, None),
-            "unverified witness (ok=false) MUST NOT emit witness_weight, distance_upper_bound, or exact_distance"
-        );
-        assert_eq!(
-            verified_witness_distance_fields(true, 3, false, Some(5), false, false, None),
-            (Some(3), Some(3), None),
-            "verified fixed-cutoff witness emits upper bound=3 with exact_distance=None"
         );
     }
 
@@ -6757,16 +6725,12 @@ mod css_cli_tests {
         assert_eq!(cx.min_dual_witness.len(), 4);
         assert!(code.verify_witness_support(&cx.min_dual_witness, Sector::Z));
         assert_eq!(
-            certify_css_exact_distance(false, Some(4), false, false, Some(4), Some(lb)),
+            certify_css_exact_distance(Some(4), Some(lb)),
             Some(4),
             "fixed-cutoff witness with certified AM3a LB == weight MUST certify exact_distance=Some(4)"
         );
         assert_eq!(
-            certify_css_exact_distance(false, Some(5), false, false, Some(4), Some(lb)),
-            Some(4)
-        );
-        assert_eq!(
-            certify_css_exact_distance(false, Some(4), false, false, Some(4), Some(3)),
+            certify_css_exact_distance(Some(4), Some(3)),
             None,
             "LB < witness weight on fixed-cutoff MUST keep exact_distance=None"
         );

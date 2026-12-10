@@ -62,6 +62,31 @@ class CircuitReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'required'):
                 audit_circuit(root)
 
+    def test_direct_unit_witness_replays_only_the_recorded_schema(self):
+        model = DetectorModel.from_sparse(2, [[1]], [[0]])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'run'
+            result = certify_circuit(model, root, cutoff=1)
+            config = json.loads((root / 'config.json').read_text())
+            legacy = dict(result, schema='qedist.circuit-result.v1',
+                          distance_lower_bound=None, exact_distance=None)
+            for altered in (legacy, dict(result, exact_distance=True)):
+                rehash(root, 'result.json', altered)
+                with self.assertRaisesRegex(ValueError, 'conclusion'):
+                    audit_circuit(root)
+
+            rehash(root, 'config.json', dict(config, schema='qedist.circuit-run.v1'))
+            rehash(root, 'result.json', legacy)
+            self.assertEqual(audit_circuit(root), legacy)
+            archive = root.with_suffix('.tar.gz')
+            self.assertEqual(export_bundle(root, archive)['result'], legacy)
+            self.assertEqual(audit_bundle(archive)['result'], legacy)
+            for altered in (result, dict(legacy, distance_upper_bound=True),
+                            dict(legacy, distance_lower_bound=1, exact_distance=1)):
+                rehash(root, 'result.json', altered)
+                with self.assertRaisesRegex(ValueError, 'conclusion'):
+                    audit_circuit(root)
+
     def test_pair_rollback_preserves_other_writer(self):
         import os
         link = os.link

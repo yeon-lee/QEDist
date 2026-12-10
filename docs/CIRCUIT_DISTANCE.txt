@@ -6,7 +6,9 @@ no detectors and flip at least one specified logical observable. The binary
 vector e records which mechanisms are present, each contributing one to the
 fault count. The conditions are De=0 and Oe!=0, where D records detector flips
 and O records flips of the logical observables. A completed exclusion through W
-gives d_fault >= W+1. A witness gives only an upper bound. A timeout gives no new
+gives d_fault >= W+1. A checked witness gives an upper bound. A one-fault
+witness fixes the exact distance at 1 because zero faults cannot flip an
+observable. This applies to direct and windowed searches. A timeout gives no new
 bound at its requested cutoff. These are rerunnable exhaustive execution
 records, not formal independently checkable proof objects for every branch.
 
@@ -31,13 +33,20 @@ exclude through cutoff 2 to certify distance three against its supplied witness.
 The corresponding .stim file tests the importer. These toy examples are distinct
 from the published BB extraction circuits used in the research comparison.
 
-An imported model initially has no supplied witness. An exclusion through W
-then gives a lower bound of W+1, while exact_distance stays null. A search that
-finds a witness reports WITNESS_FOUND and returns exit code 10, as does its audit.
+An imported model initially has no supplied witness. If a run excludes through
+W and has no checked witness, it reports a lower bound of W+1 and a null
+exact_distance. A search that finds a witness while the distance remains open
+returns exit code 10, as does its audit. A reported exact distance returns 0,
+including when the search status is WITNESS_FOUND.
 Save the audited support in the model's witnesses field, then exclude through
 one less than its weight to seek a matching lower bound. The README section
 "Exact distance from a Stim circuit" gives the complete runnable example.
 Its final result has status EXCLUDED and exact_distance 3.
+
+New direct runs store their conclusions as qedist.circuit-result.v2. When
+auditing a v1 run or bundle, QEDist verifies the claim that was originally
+recorded. An older direct run can therefore retain an upper bound of 1 and a
+null exact_distance. A fresh run on that input certifies the distance as 1.
 
 For a DEM use a .dem extension or `--format dem`. Import rejects unsupported
 conversions rather than enabling approximate_disjoint_errors. One error

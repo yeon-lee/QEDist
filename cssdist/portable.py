@@ -132,7 +132,8 @@ def audit_bundle(path):
         for name, expected in manifest['files'].items():
             require(digest((root/name).read_bytes())==expected, 'Archive checksum mismatch: '+name)
         result=_audit(root/'evidence',manifest['kind'])
-        require(result==manifest['audited_result'],'Stored bundle result differs from fresh audit')
+        require(json_bytes(result) == json_bytes(manifest['audited_result']),
+                'Stored bundle result differs from fresh audit')
         return {'schema':SCHEMA,'status':'PASS','kind':manifest['kind'],
                 'archive_sha256':digest(Path(path).read_bytes()),'result':result,
                 'executed_archived_code':False}

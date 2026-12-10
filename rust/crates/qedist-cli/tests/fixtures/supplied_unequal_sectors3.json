@@ -1,0 +1,11 @@
+{
+  "schema": "cssdist.code.v1",
+  "name": "Two-qubit repetition code with supplied physical logicals",
+  "n": 3,
+  "hx": [[1]],
+  "hz": [[0, 2]],
+  "witnesses": {
+    "X": [[0, 1, 2]],
+    "Z": [[2]]
+  }
+}

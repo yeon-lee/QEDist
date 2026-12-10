@@ -1,7 +1,6 @@
 """Bounded parallel searches with immutable attempts and shard-level resume."""
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import contextmanager
-import json
 import math
 import os
 from pathlib import Path
@@ -12,7 +11,8 @@ import tempfile
 import time
 import uuid
 
-from .audit import audit_run, check_receipt, command, configuration, events_from_stdout, require
+from .audit import (audit_run, check_receipt, command, configuration, events_from_stdout,
+                    load_audited_campaign, require)
 from .code import digest, json_bytes
 from .engine import (DEFAULT_PROFILE, canonical_profile, build, memory_budget_bytes,
                      uses_dynamic_storage, select_code_capacity)
@@ -153,7 +153,7 @@ def certify(code, output, *, cutoff, shards=1, split_weight=None, workers=1,
         require(not resume, 'Cannot resume a missing campaign')
         initialize(code, root, cfg, compiler, cache)
     with campaign_lock(root):
-        campaign = json.loads((root / 'campaign.json').read_text())
+        campaign, prior = load_audited_campaign(root)
         recorded_config = dict(campaign['config'])
         recorded_config['native_profile'] = canonical_profile(recorded_config.get('native_profile'))
         if resume:
@@ -167,7 +167,6 @@ def certify(code, output, *, cutoff, shards=1, split_weight=None, workers=1,
                                 recorded_config.get('large_capacity'))
         require(campaign['code_sha256'] == code.fingerprint and recorded_config == cfg,
                 'Resume requires the same code, cutoff, partition, symmetry and pruning options')
-        prior = audit_run(root)
         require(memory_bytes is None or uses_dynamic_storage(campaign['engine']['source_sha256']),
                 'The saved engine does not support memory budgets; resume it without memory_mib')
         todo = [(job['sector'], job['shard']) for job in prior['jobs']

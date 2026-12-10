@@ -15,6 +15,9 @@ from .engine import (compiler_identity, FLAGS, NATIVE_INTEGER_MAX, memory_budget
 from .audit import resource_failure
 
 NATIVE = Path(__file__).resolve().parent / 'native_circuit'
+DIRECT_RUN_SCHEMA = 'qedist.circuit-run.v2'
+_DIRECT_RESULTS = {'qedist.circuit-run.v1': 'qedist.circuit-result.v1',
+                   DIRECT_RUN_SCHEMA: 'qedist.circuit-result.v2'}
 _RECURSIVE_SOURCES = {
     'common.hpp': 'e2fe6046b8f6d907cf4e8b0f15f358a231f46520237f7f94704221c811208960',
     'exact.cpp': 'fbc6163168c247332e7bae2f2bf99d2b1fa6d4aa432bd3bd9b4934ec0b788249',
@@ -174,18 +177,25 @@ def _checked_decision(model, config, receipt, root_end, root_begin=0):
     return status, checked, terminal
 
 
+def _distance_bounds(status, cutoff, witnesses, *, unit_lower_bound=True):
+    upper = min((w['weight'] for w in witnesses), default=None)
+    lower = cutoff + 1 if status == 'EXCLUDED' else None
+    if lower is None and upper == 1 and unit_lower_bound:
+        lower = 1  # The empty fault pattern cannot flip an observable.
+    if lower is not None and upper is not None and lower > upper:
+        raise ValueError('Completed exclusion contradicts a checked witness')
+    return {'distance_lower_bound': lower, 'distance_upper_bound': upper,
+            'exact_distance': upper if upper == lower else None}
+
+
 def _conclusion(model, config, receipt):
     status, checked, terminal = _checked_decision(model, config, receipt, model.n)
     known = [model.check_witness(s) for s in model.document['witnesses']]
-    upper = min((w['weight'] for w in checked + known), default=None)
-    cutoff = config['cutoff']
-    lower = cutoff + 1 if status == 'EXCLUDED' else None
-    if lower is not None and upper is not None and lower > upper:
-        raise ValueError('Completed exclusion contradicts a checked witness')
-    return {'schema': 'qedist.circuit-result.v1', 'status': status, 'metric': METRIC,
-            'input_fingerprint': model.fingerprint, 'cutoff': cutoff,
-            'distance_lower_bound': lower, 'distance_upper_bound': upper,
-            'exact_distance': upper if upper == lower and upper is not None else None,
+    # Replay the exact claim made by a v1 direct run, including its open lower bound.
+    bounds = _distance_bounds(status, config['cutoff'], checked + known,
+                              unit_lower_bound=config['schema'] == DIRECT_RUN_SCHEMA)
+    return {'schema': _DIRECT_RESULTS[config['schema']], 'status': status, 'metric': METRIC,
+            'input_fingerprint': model.fingerprint, 'cutoff': config['cutoff'], **bounds,
             'checked_witnesses': checked, 'terminal': terminal,
             'timing': receipt['timing'],
             'completed_within_budget': (status in ('EXCLUDED', 'WITNESS_FOUND')
@@ -271,7 +281,7 @@ def certify_circuit(model, output, *, cutoff, seconds=30.0, node_cap=2**64-1,
     model = DetectorModel(model.document)
     (output / 'input.json').write_bytes(json_bytes(model.document))
     (output / 'model.txt').write_text(model.native_text())
-    config = {'schema': 'qedist.circuit-run.v1', 'input_fingerprint': model.fingerprint,
+    config = {'schema': DIRECT_RUN_SCHEMA, 'input_fingerprint': model.fingerprint,
               'original_run_directory': str(output),
               'cutoff': cutoff, 'seconds': float(seconds), 'node_cap': node_cap,
               'weighted': weighted, 'neutral': neutral, 'root_coverage': 'all',
@@ -374,14 +384,14 @@ def _audit_circuit(output):
     if config.get('schema') == 'qedist.circuit-window-run.v1':
         from .circuit_window_run import audit_windows
         return audit_windows(output, model, config, build, hashes)
-    if config.get('schema') != 'qedist.circuit-run.v1' or config['root_coverage'] != 'all':
+    if config.get('schema') not in _DIRECT_RESULTS or config['root_coverage'] != 'all':
         raise ValueError('Circuit configuration schema or coverage mismatch')
     if 'model.txt' not in hashes or (output / 'model.txt').read_text() != model.native_text():
         raise ValueError('Native detector input differs from the validated model')
     receipt = json.loads((output / 'receipt.json').read_text())
     _verify_command(config, receipt, build)
     result = _conclusion(model, config, receipt)
-    if result != json.loads((output / 'result.json').read_text()):
+    if json_bytes(result) != json_bytes(json.loads((output / 'result.json').read_text())):
         raise ValueError('Circuit conclusion differs from recorded evidence')
     return result
 

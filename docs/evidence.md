@@ -1,6 +1,8 @@
 # Checking search evidence
 
-Each certification run contains the physical input, search configuration, native source and build identity, execution transcripts and logical witnesses. A lower bound requires completed exclusions covering every required sector and search partition (shard). A checked witness supplies an upper bound. Equality gives an exact distance.
+A Python certification campaign saves the physical input, search configuration, native source and build identity, execution transcripts and logical witnesses. The Rust CLI prints its search result to standard output. To keep a Rust result, use `--json > result.json` and retain the input and invocation alongside it. [Rust result fields and coverage](usage.md#rust-cli)
+
+A lower bound obtained by exhaustive search requires completed exclusions covering every required sector and search partition (shard). A checked witness supplies an upper bound. If it matches a lower bound from the search or an independent certificate, the distance is exact. To audit a Python campaign and its exported bundle, run the following commands.
 
 ```sh
 qedist audit runs/my-code

@@ -274,8 +274,15 @@ def check_receipt(path, root, campaign, code, sector, shard, problem=None):
 
 
 def audit_run(directory):
+    _, result = load_audited_campaign(directory)
+    return result
+
+
+def load_audited_campaign(directory):
+    """Return the validated campaign metadata and the reconstructed result."""
     root = Path(directory).resolve()
-    campaign = require_object(json.loads(_read(root / 'campaign.json', root)), 'Campaign')
+    campaign_bytes = _read(root / 'campaign.json', root)
+    campaign = require_object(json.loads(campaign_bytes), 'Campaign')
     require(campaign.get('schema') == 'cssdist.campaign.v1', 'Unknown campaign schema')
     code = CSSCode(json.loads(_read(root / 'code.json', root)))
     require(campaign.get('code_sha256') == code.fingerprint, 'Campaign code mismatch')
@@ -374,14 +381,15 @@ def audit_run(directory):
     has_witness = any(job['status'] == 'witness' for job in jobs)
     status = ('EXACT_DISTANCE' if lo == hi else 'CERTIFIED_INTERVAL' if all_excluded
               else 'WITNESS_FOUND' if has_witness else 'INCOMPLETE')
-    return {'schema': 'cssdist.result.v1', 'status': status, 'n': code.n, 'k': code.k,
-            'code_sha256': code.fingerprint, 'campaign_sha256': digest(_read(root / 'campaign.json', root)),
-            'distance_lower_bound': lo, 'distance_upper_bound': hi,
-            'exact_distance': lo if lo == hi else None,
-            'sector_bounds': {s: {'lower': lower[s], 'upper': upper[s], 'witness': support(best[s])}
-                              for s in ('X', 'Z')},
-            'cutoff': cfg['cutoff'], 'all_required_shards_excluded': all_excluded,
-            'sector_exchange_used': cfg['sector_exchange_used'], 'effective_period': cfg['period'],
-            'nodes_in_recorded_attempts': total_nodes if all_node_counts_reported else None,
-            'jobs': jobs,
-            'evidence_kind': 'Completed exhaustive execution records, not per-node formal proof objects.'}
+    result = {'schema': 'cssdist.result.v1', 'status': status, 'n': code.n, 'k': code.k,
+              'code_sha256': code.fingerprint, 'campaign_sha256': digest(campaign_bytes),
+              'distance_lower_bound': lo, 'distance_upper_bound': hi,
+              'exact_distance': lo if lo == hi else None,
+              'sector_bounds': {s: {'lower': lower[s], 'upper': upper[s], 'witness': support(best[s])}
+                                for s in ('X', 'Z')},
+              'cutoff': cfg['cutoff'], 'all_required_shards_excluded': all_excluded,
+              'sector_exchange_used': cfg['sector_exchange_used'], 'effective_period': cfg['period'],
+              'nodes_in_recorded_attempts': total_nodes if all_node_counts_reported else None,
+              'jobs': jobs,
+              'evidence_kind': 'Completed exhaustive execution records, not per-node formal proof objects.'}
+    return campaign, result
