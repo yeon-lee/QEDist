@@ -30,7 +30,7 @@ macro_rules! replay_call {
         {
             use crate::simd::IsaLevel;
 
-            match ($state).isa_level {
+            match ($state).host_isa() {
                 IsaLevel::Scalar => unsafe { replay_scalar::$f($($arg),*) },
                 IsaLevel::Popcnt => unsafe { replay_popcnt::$f($($arg),*) },
                 IsaLevel::PopcntBmi2 => unsafe { replay_bmi::$f($($arg),*) },
@@ -1751,11 +1751,11 @@ mod tests {
 
     #[test]
     fn five_tier_cert_and_split_equivalence() {
-        use crate::simd::{resolve_isa_level, IsaLevel};
+        use crate::simd::IsaLevel;
         use crate::state::DfsFrame;
 
         // 65 checks `{0, 1, r + 2}` over `n = 70`: block site 0, select site 1, push an open
-        // frame, and verify all runtime-supported ISA tiers emit bit-identical 65-cut certs with
+        // frame, and verify all requested ISA tiers emit bit-identical 65-cut certs with
         // `ov_site[..2] == [0, 1]` and `ov_val[..2] == [65 - d, 65 - d]`, plus identical
         // `proves_excluded`, `probe_ring`, and `probe_split_fresh` results.
         let n = 70usize;
@@ -1767,17 +1767,13 @@ mod tests {
         let code = CsrCode::from_sector_problem(&prob).expect("csr");
         assert!(can_use_dense(&code));
 
-        let tiers: Vec<IsaLevel> = [
+        let tiers = [
             IsaLevel::Scalar,
             IsaLevel::Popcnt,
             IsaLevel::PopcntBmi2,
             IsaLevel::Avx2,
             IsaLevel::Avx512Vpopcntdq,
-        ]
-        .into_iter()
-        .filter(|&isa| resolve_isa_level(Some(isa)).ok() == Some(isa))
-        .collect();
-        assert!(!tiers.is_empty());
+        ];
 
         for &d in &[1u8, 2, 4] {
             let cap = 64usize / (d as usize);

@@ -79,3 +79,36 @@ jobs:
           assert result["distance_scope"] == "code"
           assert result["exact_distance"] == 12 and result["witness_verified"]
           PY
+  masked-x86:
+    name: Rust ISA dispatch on masked x86 CPUs
+    # This guest userspace can start on QEMU's baseline x86 CPU without POPCNT.
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      RUST_MIN_STACK: '33554432'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU and stable Rust
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user
+          rustup toolchain install stable --profile minimal
+      - name: Run the engine dispatch tests under both CPU models
+        shell: bash
+        run: |
+          engine_tests=$(cargo +stable test --manifest-path rust/Cargo.toml --locked \
+            -p qedist-engine --lib --no-run --message-format=json-render-diagnostics | jq -ers 'first(.[] | select(
+              .target.name == "qedist_engine" and .profile.test and .executable != null
+            ) | .executable)')
+          check_cpu() {
+            QEDIST_TEST_EXPECT_ISA="$2" qemu-x86_64 -cpu "$1" "$engine_tests" --exact \
+              simd::tests::requested_isa_is_bounded_by_host \
+              protocols::s18_tightker::pp4_wave_tests::public_s18_cut_caps_requested_isa \
+              protocols::s18_tightker::w30i_s18_bb10_bb11_pp5_tests::seal0_avx2_8word_replay_dirty_scratch_and_isa_popcnt_parity \
+              --test-threads=1 | tee "$RUNNER_TEMP/isa-test.log"
+            grep -Fq 'test result: ok. 3 passed;' "$RUNNER_TEMP/isa-test.log"
+          }
+          check_cpu 'qemu64,-popcnt' scalar
+          check_cpu 'Haswell-noTSX,-bmi2' popcnt

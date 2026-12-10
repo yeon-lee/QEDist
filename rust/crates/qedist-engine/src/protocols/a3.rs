@@ -1355,7 +1355,7 @@ impl<const MAX_B: usize, const RUN_PRE: bool> A3Protocol<MAX_B, RUN_PRE> {
         #[cfg(target_arch = "x86_64")]
         {
             use crate::simd::IsaLevel;
-            match state.isa_level {
+            match state.host_isa() {
                 IsaLevel::Scalar => unsafe {
                     a3_w28_scalar::entry(
                         &self.col1,
@@ -1474,7 +1474,7 @@ impl<const MAX_B: usize, const RUN_PRE: bool> A3Protocol<MAX_B, RUN_PRE> {
         #[cfg(target_arch = "x86_64")]
         {
             use crate::simd::IsaLevel;
-            match state.isa_level {
+            match state.host_isa() {
                 IsaLevel::Scalar => unsafe {
                     a3_w28_scalar::entry_bb(
                         &self.col1, &self.col2, code, state, wt, budget, true,

@@ -701,7 +701,7 @@ fn run_w9_ea_comp(
 ) -> (PruneDecision, Option<usize>, usize) {
     unsafe {
         stage_call!(
-            state.isa_level,
+            state.host_isa(),
             ea(
                 code,
                 state,
@@ -727,7 +727,7 @@ fn run_unified_scatter_s5a<const ENABLE_S5A: bool>(
 ) -> PruneDecision {
     unsafe {
         stage_call!(
-            state.isa_level,
+            state.host_isa(),
             run_unified_scatter_s5a::<ENABLE_S5A>(
                 code,
                 state,
@@ -1688,7 +1688,7 @@ impl<const ENABLE_S5A: bool, const ENABLE_S9_S10: bool> SearchProtocol
         if s9_active || s10_active {
             match unsafe {
                 stage_call!(
-                    state.isa_level,
+                    state.host_isa(),
                     run_s9_s10_phase1(
                         code,
                         state,

@@ -36,6 +36,12 @@ pub enum IsaLevel {
 }
 
 impl IsaLevel {
+    /// Limit a library caller's requested tier to what this build can use on this CPU.
+    #[inline]
+    pub(crate) fn for_host(self) -> Self {
+        self.min(detect_isa_level())
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             IsaLevel::Scalar => "scalar",
@@ -281,12 +287,12 @@ pub fn and_popcount_words(a: &[u64], b: &[u64]) -> u32 {
     acc
 }
 
-/// ISA-authorized fast popcount of intersection `sum_w (a[w] & b[w]).count_ones()`.
-/// Strictly respects `--force-isa` (`evex256_authorized(isa_level)`) and `strict_v3`,
-/// unlocking runtime EVEX-256 / ZMM-512 `VPOPCNTDQ` on `x86-64-v3` binaries when authorized!
+/// Count set bits in the intersection using at most the requested instruction set.
+/// Requests above the host's capabilities fall back to a supported implementation.
 #[inline]
 pub fn and_popcount_words_with_isa(a: &[u64], b: &[u64], isa_level: IsaLevel) -> u32 {
     assert_eq!(a.len(), b.len());
+    let isa_level = isa_level.for_host();
     #[cfg(all(target_arch = "x86_64", not(feature = "strict_v3")))]
     if a.len() >= 4 && evex256_authorized(isa_level) {
         return unsafe { and_popcount_words_v4_rt(a, b) };
@@ -1181,6 +1187,32 @@ pub fn cmp_gt_i16_512_mask(vals: &[i16; 512], thresh: i16) -> [u64; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requested_isa_is_bounded_by_host() {
+        use IsaLevel::*;
+        let host = detect_isa_level();
+        if let Ok(expected) = std::env::var("QEDIST_TEST_EXPECT_ISA") {
+            assert_eq!(host.as_str(), expected, "unexpected instruction set on the test host");
+            #[cfg(target_arch = "x86_64")]
+            match expected.as_str() {
+                "scalar" => assert!(!is_x86_feature_detected!("popcnt")),
+                "popcnt" => {
+                    assert!(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi1"));
+                    assert!(!is_x86_feature_detected!("bmi2"));
+                }
+                _ => unreachable!("unknown CPU test fixture"),
+            }
+        }
+        let a = [u64::MAX, 0, 0xf0, 0xff];
+        let b = [1, u64::MAX, 0x0f, 0xff];
+        for requested in [Scalar, Popcnt, PopcntBmi2, Avx2, Avx512Vpopcntdq] {
+            let permitted = if requested <= host { requested } else { host };
+            assert_eq!(requested.for_host(), permitted);
+            assert_eq!(resolve_isa_level(Some(requested)).is_ok(), requested <= host);
+            assert_eq!(and_popcount_words_with_isa(&a, &b, requested), 9);
+        }
+    }
 
     fn lcg(seed: &mut u64) -> u64 {
         *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);

@@ -1386,8 +1386,7 @@ pub struct SearchState {
     pub mf_s76_active: bool,
     #[cfg(feature = "midtree_forensics")]
     pub mf_s76_top6: Vec<crate::midtree_forensics::S76CandRec>,
-    /// Active runtime `IsaLevel` for this worker (set at `dfs_iterative` entry so 5-tier outlined
-    /// `W6Protocol::{pre_bound, post_bound, select_check}` hooks dispatch with zero SSE2 drop!).
+    /// Requested instruction-set ceiling for this worker. Use `host_isa()` for dispatch.
     pub isa_level: IsaLevel,
     // === W31-KERNEL ===
     /// Packed `W31a + W31b` kernel toggle bitmask.
@@ -1469,6 +1468,11 @@ pub struct W35KernelScratch {
 }
 
 impl SearchState {
+    #[inline]
+    pub(crate) fn host_isa(&self) -> IsaLevel {
+        self.isa_level.for_host()
+    }
+
     pub fn new(code: &CsrCode, max_depth: usize) -> Self {
         let bw = code.bitboard_words;
         let use_avail_u8 = code.has_avail_u8;

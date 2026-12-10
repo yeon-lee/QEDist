@@ -2991,7 +2991,7 @@ impl SearchProtocol for W6Protocol {
                 &state.d4_scratch.b1[..nw],
                 &state.d4_scratch.b2[..nw],
             ]);
-            let isa = state.isa_level;
+            let isa = state.host_isa();
             unsafe {
                 match wide {
                     Some(idx) => idx.prunes_with_cardinality_at(

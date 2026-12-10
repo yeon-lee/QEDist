@@ -3674,6 +3674,7 @@ pub fn probe_d4_gap_only<const ALLOW_DW40: bool>(
     if budget == 0 || state.unsat_count == 0 {
         return Some(0);
     }
+    let isa_level = isa_level.for_host();
     let mut gap: i64 = 0;
     let is_dense = code.m <= (u16::MAX as usize)
         && (matches!(code.dense_w, 4 | 8 | 12 | 16 | 24 | 32)
@@ -3794,6 +3795,7 @@ pub fn run_w29_d4_prescreen(
     d4_cpu_flags: u8,
     isa_level: IsaLevel,
 ) -> PruneDecision {
+    let isa_level = isa_level.for_host();
     let allow_hi_dw = matches!(isa_level, IsaLevel::Avx512Vpopcntdq | IsaLevel::Avx2);
     with_d4_sparse_scratch(|sc| {
         let (dec, snap_gap) = if allow_hi_dw {
@@ -3960,6 +3962,7 @@ pub fn run_s12_d4_w25d(
     if budget == 0 || state.unsat_count == 0 {
         return PruneDecision::Continue;
     }
+    let isa_level = isa_level.for_host();
     let allow_hi_dw = matches!(isa_level, IsaLevel::Avx512Vpopcntdq | IsaLevel::Avx2);
     let is_dense = code.m <= (u16::MAX as usize)
         && (matches!(code.dense_w, 4 | 8 | 12 | 16 | 24 | 32)

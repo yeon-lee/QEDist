@@ -272,7 +272,7 @@ pub fn run_s12ab(
         let sc: &mut S12Scratch = &mut *sc_guard;
         #[cfg(target_arch = "x86_64")]
         {
-            match isa_level {
+            match isa_level.for_host() {
                 IsaLevel::Avx512Vpopcntdq => unsafe {
                     run_s12ab_avx512(
                         code,

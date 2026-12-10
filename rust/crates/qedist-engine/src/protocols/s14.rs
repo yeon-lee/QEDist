@@ -1546,7 +1546,7 @@ impl W19R2Scratch {
         let d = &state.d4_scratch;
         matches!(
             crate::protocols::w27_tjoin::rank2_at(
-                crate::protocols::w27_tjoin::W27Tier::from_validated(state.isa_level),
+                crate::protocols::w27_tjoin::W27Tier::from_validated(state.host_isa()),
                 4,
                 free,
                 &d.b0[..nw],
@@ -1657,7 +1657,7 @@ impl W19R2Scratch {
             Ok(a) => a,
             Err(r) => return r == w27::W27Rank2::Prune,
         };
-        let tier = w27::W27Tier::from_validated(state.isa_level);
+        let tier = w27::W27Tier::from_validated(state.host_isa());
         w27::with_r4_audit(nw, keys.len() + s2_rows.len(), |audit| {
             for &key in keys {
                 let i = usize::from(key & 8191);
@@ -1748,7 +1748,7 @@ impl W19R2Scratch {
                         b2: &state.d4_scratch.b2[..nw],
                         price: crate::protocols::w27_tjoin::pw4_initial_price,
                     },
-                    crate::protocols::w27_tjoin::W27Tier::from_validated(state.isa_level),
+                    crate::protocols::w27_tjoin::W27Tier::from_validated(state.host_isa()),
                 ))
             } else {
                 None
@@ -4911,6 +4911,7 @@ pub fn run_s23_lookahead(
     if config.w6.w12_s23_turbo && *budget < 10 {
         return PruneDecision::Continue;
     }
+    let isa_level = isa_level.for_host();
     let run_disp = |d4_sc: &mut s12_d4::D4SparseScratch,
                     s18_sc: &mut s18_tightker::S18Scratch,
                     s46_sc: Option<&mut S46ProbeCache>,
@@ -5545,6 +5546,7 @@ pub fn probe_sibling_tail(
     opt_end: usize,
     isa_level: IsaLevel,
 ) -> PruneDecision {
+    let isa_level = isa_level.for_host();
     s12_d4::with_d4_sparse_scratch(|d4_sc| {
         s18_tightker::with_s18_scratch(|s18_sc| {
             #[cfg(target_arch = "x86_64")]
@@ -11116,6 +11118,7 @@ fn run_s70_d2_dispatch(
     pp_moat: Option<&crate::protocols::w29_pp_moat::PpDisjointFams>,
     isa_level: IsaLevel,
 ) -> PruneDecision {
+    let isa_level = isa_level.for_host();
     #[cfg(target_arch = "x86_64")]
     {
         match isa_level {
@@ -12197,6 +12200,7 @@ pub fn run_w28_r2a_wide_chooser(
     {
         return PruneDecision::Continue;
     }
+    let isa_level = isa_level.for_host();
     let allow_dw40 = matches!(isa_level, IsaLevel::Avx512Vpopcntdq | IsaLevel::Avx2);
     if allow_dw40 {
         run_w28_r2a_wide_chooser_inner::<true>(
@@ -12862,24 +12866,13 @@ mod w29_s14_split_tests {
         }
     }
 
-    fn supported_tiers() -> Vec<IsaLevel> {
-        const TIERS: &[IsaLevel] = &[
-            IsaLevel::Scalar,
-            #[cfg(target_arch = "x86_64")]
-            IsaLevel::Popcnt,
-            #[cfg(target_arch = "x86_64")]
-            IsaLevel::PopcntBmi2,
-            #[cfg(target_arch = "x86_64")]
-            IsaLevel::Avx2,
-            #[cfg(target_arch = "x86_64")]
-            IsaLevel::Avx512Vpopcntdq,
-        ];
-        TIERS
-            .iter()
-            .copied()
-            .filter(|&isa| crate::simd::resolve_isa_level(Some(isa)) == Ok(isa))
-            .collect()
-    }
+    const REQUESTED_TIERS: [IsaLevel; 5] = [
+        IsaLevel::Scalar,
+        IsaLevel::Popcnt,
+        IsaLevel::PopcntBmi2,
+        IsaLevel::Avx2,
+        IsaLevel::Avx512Vpopcntdq,
+    ];
 
     fn build_lookahead_code() -> CsrCode {
         let mut hz: Vec<Vec<usize>> = Vec::new();
@@ -12897,9 +12890,6 @@ mod w29_s14_split_tests {
 
     #[test]
     fn five_tier_s23_and_s76_lookahead_equivalence() {
-        let tiers = supported_tiers();
-        assert!(tiers.contains(&IsaLevel::Scalar));
-
         let run_s23_case = |isa: IsaLevel| -> LookaheadObs {
             std::thread::scope(|s| {
                 s.spawn(move || {
@@ -12939,7 +12929,7 @@ mod w29_s14_split_tests {
         };
 
         let ref_s23 = run_s23_case(IsaLevel::Scalar);
-        for &isa in &tiers {
+        for isa in REQUESTED_TIERS {
             if isa != IsaLevel::Scalar {
                 assert_eq!(run_s23_case(isa), ref_s23, "S23 mismatch on {isa:?}");
             }
@@ -12986,7 +12976,7 @@ mod w29_s14_split_tests {
             };
 
             let ref_s76 = run_s76_case(IsaLevel::Scalar);
-            for &isa in &tiers {
+            for isa in REQUESTED_TIERS {
                 if isa != IsaLevel::Scalar {
                     assert_eq!(
                         run_s76_case(isa),
@@ -13180,7 +13170,6 @@ mod w29_s14_split_tests {
         );
 
         // 4. Five-tier ISA equivalence for `+sb2` at `wt = 2, budget = 24` (`W = 26`).
-        let tiers = supported_tiers();
         let run_sb2_tier = |isa: IsaLevel| -> LookaheadObs {
             std::thread::scope(|s| {
                 s.spawn(move || {
@@ -13219,7 +13208,7 @@ mod w29_s14_split_tests {
             })
         };
         let ref_sb2 = run_sb2_tier(IsaLevel::Scalar);
-        for &isa in &tiers {
+        for isa in REQUESTED_TIERS {
             if isa != IsaLevel::Scalar {
                 assert_eq!(run_sb2_tier(isa), ref_sb2, "SB2 mismatch on {isa:?}");
             }

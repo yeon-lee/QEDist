@@ -42,7 +42,7 @@ const _: [(); 64] = [(); core::mem::align_of::<PivotRow>()];
 pub(crate) struct W27Tier(u8);
 
 impl W27Tier {
-    /// Use ONLY on pre-validated `state.isa_level` in solver hot paths (`1` cycle).
+    /// Convert a tier already checked against this host's features.
     #[inline(always)]
     pub(crate) fn from_validated(isa: IsaLevel) -> Self {
         #[cfg(target_arch = "x86_64")]
@@ -1126,7 +1126,7 @@ pub(crate) fn collect_w27_rowspace_globals_pw4(
     out: &mut W27GlobalCuts,
 ) -> Result<usize, ()> {
     collect_at(
-        W27Tier::from_validated(state.isa_level),
+        W27Tier::from_validated(state.host_isa()),
         code,
         state,
         cur_free,
@@ -1156,7 +1156,7 @@ pub(crate) fn collect_w27_rowspace_globals_pw4_opts(
     out: &mut W27GlobalCuts,
 ) -> Result<usize, ()> {
     collect_at(
-        W27Tier::from_validated(state.isa_level),
+        W27Tier::from_validated(state.host_isa()),
         code,
         state,
         cur_free,
@@ -2301,7 +2301,7 @@ pub fn apply_w27_schur_tjoin_parent_pw4(
         null_src_len,
     };
     parent_tjoin_at(
-        W27Tier::from_validated(state.isa_level),
+        W27Tier::from_validated(state.host_isa()),
         p,
         &mut memo,
         cut_ca,
@@ -2930,7 +2930,7 @@ pub fn run_w27_rank2_from_null_src_pw4(
         null_src_len,
     };
     parent_rank2_at(
-        W27Tier::from_validated(state.isa_level),
+        W27Tier::from_validated(state.host_isa()),
         p,
         &mut memo,
         global_rows,

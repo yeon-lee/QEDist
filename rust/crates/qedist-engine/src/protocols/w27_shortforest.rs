@@ -324,7 +324,7 @@ impl ShortForestScratch {
         state: &SearchState,
         nw: usize,
     ) -> bool {
-        unsafe { stage_call!(state.isa_level, prepare_reserved(self, code, state, nw)) }
+        unsafe { stage_call!(state.host_isa(), prepare_reserved(self, code, state, nw)) }
     }
 
     fn find_cycles(&mut self, free: &[u64]) {
@@ -554,7 +554,7 @@ impl ShortForestScratch {
         probe_ran_d2: bool,
     ) -> Option<i64> {
         unsafe {
-            stage_call!(state.isa_level, assess(
+            stage_call!(state.host_isa(), assess(
                 self,
                 probe_ordinal,
                 code,

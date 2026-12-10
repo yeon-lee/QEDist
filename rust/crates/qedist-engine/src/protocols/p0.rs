@@ -1285,6 +1285,10 @@ pub fn run_task_dispatched<P: SearchProtocol>(
     pending_options: Option<&[BranchOption]>,
     frontier_id: u32,
 ) {
+    let ctx = &DfsContext {
+        isa_level: ctx.isa_level.for_host(),
+        ..*ctx
+    };
     state.current_frontier_id = frontier_id;
     state.task_start_nodes = state.stats.nodes;
     state.task_escalated = false;
@@ -2353,7 +2357,7 @@ fn even_attempt_fixed_cold<const SLOT: usize>(
     #[cfg(target_arch = "x86_64")]
     {
         if matches!(
-            state.isa_level,
+            state.host_isa(),
             IsaLevel::Avx512Vpopcntdq | IsaLevel::Avx2 | IsaLevel::PopcntBmi2
         ) {
             return unsafe {
@@ -2448,7 +2452,7 @@ fn even_attempt_fixed<const SLOT: usize>(
     #[cfg(target_arch = "x86_64")]
     {
         if matches!(
-            state.isa_level,
+            state.host_isa(),
             IsaLevel::Avx512Vpopcntdq | IsaLevel::Avx2 | IsaLevel::PopcntBmi2
         ) {
             return unsafe {
@@ -10818,6 +10822,7 @@ pub fn probe_dual_prune(
     budget: usize,
     isa_level: IsaLevel,
 ) -> Option<(i64, usize)> {
+    let isa_level = isa_level.for_host();
     let res = if matches!(isa_level, IsaLevel::Avx512Vpopcntdq | IsaLevel::Avx2) {
         probe_dual_prune_inline::<true>(code, config, state, budget, isa_level)
     } else {
@@ -11086,6 +11091,7 @@ fn probe_dual_prune_dispatch<const ALLOW_DW40: bool>(
     isa_level: IsaLevel,
     even_called: Option<&mut bool>,
 ) -> Option<(i64, usize, bool)> {
+    let isa_level = isa_level.for_host();
     let single = code.single_word_checks;
     let dw = code.dense_w;
     let chunks = code.use_chunks;
@@ -13844,25 +13850,7 @@ mod w30i_d2_bb10_bb11_pp5_tests {
         let mut st_zmm = mk_st();
         let mut tot_ref = 0i64;
         let mut tot_zmm = 0i64;
-        let isa = if cfg!(target_arch = "x86_64") {
-            #[cfg(target_arch = "x86_64")]
-            {
-                if std::is_x86_feature_detected!("avx512f")
-                    && std::is_x86_feature_detected!("avx512vpopcntdq")
-                    && std::is_x86_feature_detected!("avx2")
-                {
-                    IsaLevel::Avx512Vpopcntdq
-                } else {
-                    IsaLevel::Scalar
-                }
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            {
-                IsaLevel::Scalar
-            }
-        } else {
-            IsaLevel::Scalar
-        };
+        let isa = crate::simd::detect_isa_level();
         let cnt_ref = st_ref.unsat_count as i64;
         let cnt_zmm = st_zmm.unsat_count as i64;
         let p_ref = even_bound_d2_dispatch::<true, 12, false>(

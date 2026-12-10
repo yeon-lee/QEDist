@@ -3677,7 +3677,7 @@ fn run_s18_fast_on_sites(
                 allow_f0,
                 s20.w17_bz_coset,
                 s20.w18_a1_kermitm,
-                state.isa_level,
+                state.host_isa(),
             ) {
                 crate::protocols::w17_coker::W17BzOutcome::Prune => {
                     state.set_trace_tag("s20:projbz");
@@ -3703,7 +3703,7 @@ fn run_s18_fast_on_sites(
                             hom_kw,
                             *wt,
                             eff_b,
-                            state.isa_level,
+                            state.host_isa(),
                         )
                     {
                         return PruneDecision::Prune(PruneReason::Fractional);
@@ -3769,7 +3769,7 @@ fn run_s18_fast_on_sites(
                 allow_f0,
                 s20.w17_bz_coset,
                 s20.w18_a1_kermitm,
-                state.isa_level,
+                state.host_isa(),
             ) {
                 crate::protocols::w17_coker::W17BzOutcome::Prune => {
                     state.set_trace_tag("s20:projbz");
@@ -3795,7 +3795,7 @@ fn run_s18_fast_on_sites(
                             hom_kw,
                             *wt,
                             eff_b,
-                            state.isa_level,
+                            state.host_isa(),
                         )
                     {
                         return PruneDecision::Prune(PruneReason::Fractional);
@@ -4056,7 +4056,7 @@ s18_d4_dispatch!(
     zero_ca_inconsistent_d4_base, zero_ca_inconsistent_d4_popcnt,
     zero_ca_inconsistent_d4_bmi2, zero_ca_inconsistent_d4_avx2,
     zero_ca_inconsistent_d4_avx512;
-    state.isa_level;
+    state.host_isa();
     code: &CsrCode, state: &SearchState, sc: &mut S18Scratch,
     nw: usize, min_lv: i64, hom_ker: bool, par_rhs: Option<u8>
 );
@@ -4113,7 +4113,7 @@ s18_d4_dispatch!(
     zero_ca_inconsistent_d4_slices_base, zero_ca_inconsistent_d4_slices_popcnt,
     zero_ca_inconsistent_d4_slices_bmi2, zero_ca_inconsistent_d4_slices_avx2,
     zero_ca_inconsistent_d4_slices_avx512;
-    state.isa_level;
+    state.host_isa();
     code: &CsrCode, state: &SearchState, sc: &mut S18Scratch,
     b0: &[u64], b1: &[u64], b2: &[u64],
     nw: usize, min_lv: i64, hom_ker: bool
@@ -5132,7 +5132,7 @@ fn zero_ca_inconsistent_pw1(
         [hp0, 0, 0, 0],
         hom_dual_kw(code, hom_ker),
         W29Piv::One(&piv1, piv_rhs),
-        state.isa_level,
+        state.host_isa(),
     )
 }
 
@@ -5249,7 +5249,7 @@ fn zero_ca_inconsistent_pw2(
         [hp[0], hp[1], 0, 0],
         hom_dual_kw(code, hom_ker),
         W29Piv::Two(&piv2, prhs),
-        state.isa_level,
+        state.host_isa(),
     )
 }
 
@@ -5280,7 +5280,7 @@ fn zero_ca_inconsistent_on_sites(
                 k,
                 hom_dual_kw(code, hom_ker),
                 par_rhs,
-                state.isa_level,
+                state.host_isa(),
             );
         }
     }
@@ -5362,7 +5362,7 @@ fn zero_ca_inconsistent_general(
         k,
         hom_dual_kw(code, hom_ker),
         par_rhs,
-        state.isa_level,
+        state.host_isa(),
     )
 }
 
@@ -7119,6 +7119,11 @@ fn emit_reduced_row_slow_inner<const NW: usize, const PROBE_1R: bool>(
     if (code.dense_w > 0 && code.dense_w >= nw)
         || (NW >= 24 && code.has_u16_hr && code.max_row <= 10)
     {
+        let xor_isa = if sc.w33_v4_s18full {
+            state.host_isa()
+        } else {
+            state.host_isa().min(IsaLevel::Avx2)
+        };
         xor_dense_row_raw::<NW>(code, c, nw, &mut tmp_ca);
         for cw in 0..4 {
             let mut bits = combo[cw];
@@ -7143,11 +7148,6 @@ fn emit_reduced_row_slow_inner<const NW: usize, const PROBE_1R: bool>(
                     if (sc.w33_v4_s18full || sc.w33_v3_fast)
                         && !(NW >= 24 && code.has_u16_hr && code.max_row <= 10)
                     {
-                        let xor_isa = if sc.w33_v4_s18full {
-                            state.isa_level
-                        } else {
-                            state.isa_level.min(IsaLevel::Avx2)
-                        };
                         super::w33_kernel_v4_s18::xor3_words_w33(
                             &mut tmp_ca[..nw],
                             &code.dense_row(rj1)[..nw],
@@ -23802,6 +23802,7 @@ fn run_s18_cut_dispatch<const PROBE_1R: bool>(
     probe_init: Option<(&[u64], &[u64], &[u64], i64)>,
     isa_level: IsaLevel,
 ) -> PruneDecision {
+    let isa_level = isa_level.for_host();
     let nw = code.n_words;
     // `Cond W21-FIX-2`: route historical `w21-incb2` / `p_best_w21` to cold non-ISA-duplicated path!
     if !PROBE_1R && s20.w21_inc_b2 && s20.w19_cpu_opt && code.m <= MAX_INC_M && code.m <= 65_500 {
@@ -23977,7 +23978,7 @@ pub fn run_s18_fast(
         }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
-            match isa_level {
+            match isa_level.for_host() {
                 IsaLevel::Avx512Vpopcntdq => unsafe {
                     run_s18_fast_avx512_vpopcntdq(code, state, sc, wt, budget, s20)
                 },
@@ -24406,6 +24407,7 @@ pub fn run_s18_cut(
     s20: S20Config,
     isa_level: IsaLevel,
 ) -> PruneDecision {
+    let isa_level = isa_level.for_host();
     S18_SCRATCH.with(|cell| {
         let mut sc_guard = cell.borrow_mut();
         let sc: &mut S18Scratch = &mut *sc_guard;
@@ -24895,6 +24897,7 @@ pub fn probe_s86_512_cold(
     {
         return PruneDecision::Continue;
     }
+    let isa_level = isa_level.for_host();
     state.d4_scratch.ensure_words(nw);
     let saved_d4_valid = state.d4_valid;
     let saved_d4_total = state.d4_scratch.total;
@@ -25165,7 +25168,7 @@ pub fn probe_zero_ca_from_d4(
         }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
-            match isa_level {
+            match isa_level.for_host() {
                 IsaLevel::Avx512Vpopcntdq => unsafe {
                     probe_zero_ca_d4_avx512(code, state, sc, b0, b1, b2, min_lv, hom_ker)
                 },
@@ -25486,6 +25489,7 @@ fn zero_ca_and_gray8_with_extra_512_inner(
     let a_words = (k + 63) >> 6;
     let mut has_pivot = [0u64; PW512];
     let mut prhs = [0u64; PW512];
+    let isa_level = state.host_isa();
     let rlen = sc.cand_rows.len();
     for ri in 0..rlen {
         let c = unsafe { *sc.cand_rows.get_unchecked(ri) as usize };
@@ -25500,7 +25504,7 @@ fn zero_ca_and_gray8_with_extra_512_inner(
                 if (has_pivot[w] & bit) != 0 {
                     let pv = unsafe { *sc.piv_p_only.get_unchecked(piv) };
                     if (state.w32_kernel_flags & crate::state::W32K_ASYM_HOM) != 0 {
-                        super::w32_kernel_hom::xor_pw8_vec(&mut p, &pv, state.isa_level);
+                        super::w32_kernel_hom::xor_pw8_vec(&mut p, &pv, isa_level);
                     } else {
                         #[cfg(all(
                             target_arch = "x86_64",
@@ -25579,7 +25583,7 @@ fn zero_ca_and_gray8_with_extra_512_inner(
                 if (has_pivot[w] & bit) != 0 {
                     let pv = unsafe { *sc.piv_p_only.get_unchecked(piv) };
                     if (state.w32_kernel_flags & crate::state::W32K_ASYM_HOM) != 0 {
-                        super::w32_kernel_hom::xor_pw8_vec(&mut p, &pv, state.isa_level);
+                        super::w32_kernel_hom::xor_pw8_vec(&mut p, &pv, isa_level);
                     } else {
                         #[cfg(all(
                             target_arch = "x86_64",
@@ -25715,7 +25719,7 @@ fn zero_ca_and_gray8_with_extra_512_inner(
             &basis,
             nu,
             budget,
-            state.isa_level,
+            isa_level,
         );
     }
     let mut cur = x0;
@@ -26376,7 +26380,7 @@ fn run_s18_fast_512_inner(
                 allow_f0,
                 s20.w17_bz_coset,
                 s20.w18_a1_kermitm,
-                state.isa_level,
+                state.host_isa(),
             ) {
                 crate::protocols::w17_coker::W17BzOutcome::Prune => {
                     state.set_trace_tag("s20:projbz");
@@ -26402,7 +26406,7 @@ fn run_s18_fast_512_inner(
                             hom_kw,
                             *wt,
                             eff_b,
-                            state.isa_level,
+                            state.host_isa(),
                         )
                     {
                         return PruneDecision::Prune(PruneReason::Fractional);
@@ -26449,7 +26453,7 @@ fn run_s18_fast_512_inner(
                 allow_f0,
                 s20.w17_bz_coset,
                 s20.w18_a1_kermitm,
-                state.isa_level,
+                state.host_isa(),
             ) {
                 crate::protocols::w17_coker::W17BzOutcome::Prune => {
                     state.set_trace_tag("s20:projbz");
@@ -26475,7 +26479,7 @@ fn run_s18_fast_512_inner(
                             hom_kw,
                             *wt,
                             eff_b,
-                            state.isa_level,
+                            state.host_isa(),
                         )
                     {
                         return PruneDecision::Prune(PruneReason::Fractional);
@@ -26705,7 +26709,7 @@ pub fn run_s18_fast_512(
     with_s18_scratch_512(|sc| {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
-            match isa_level {
+            match isa_level.for_host() {
                 IsaLevel::Avx512Vpopcntdq => unsafe {
                     run_s18_fast_512_avx512(code, state, sc, wt, budget, s20)
                 },
@@ -27637,7 +27641,7 @@ fn run_w27_p1_parent_bundle_cold(
         None
     };
 
-    let tier = w27::W27Tier::from_validated(state.isa_level);
+    let tier = w27::W27Tier::from_validated(state.host_isa());
     let mut memo = w27::ParentMemo::new();
     let p = w27::Parent {
         code,
@@ -34557,7 +34561,7 @@ macro_rules! run_s18_cut_512_body {
                 *$budget,
                 &mut total_d4,
                 &mut any_s18_progress,
-                $state.isa_level,
+                $state.host_isa(),
             ) {
                 return decision;
             }
@@ -36943,7 +36947,7 @@ pub(crate) fn run_cpm_fiber_check_confined(
         hom_kw,
         state.selected_list.len(),
         budget,
-        state.isa_level,
+        state.host_isa(),
     ) {
         Some(PruneDecision::Prune(PruneReason::Fractional))
     } else {
@@ -38186,7 +38190,7 @@ mod w27_bt_s18_tests {
             );
             let db = run_w27_p1_parent_512(
                 &code, &state, &mut b, &state.free_mask[..nw],
-                511, 0, 0, 4, &mut tb, &mut pb, state.isa_level,
+                511, 0, 0, 4, &mut tb, &mut pb, state.host_isa(),
             );
             assert_eq!(reason(db), reason(da));
             assert_eq!((tb, pb), (ta, pa));
@@ -38691,17 +38695,12 @@ mod step5_equivalence {
 
 #[cfg(all(test, target_arch = "x86_64"))]
 fn s18_test_has_y() -> bool {
-    std::is_x86_feature_detected!("avx2")
-        && std::is_x86_feature_detected!("bmi1")
-        && std::is_x86_feature_detected!("bmi2")
-        && std::is_x86_feature_detected!("popcnt")
+    crate::simd::detect_isa_level() >= IsaLevel::Avx2
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
 fn s18_test_has_z() -> bool {
-    s18_test_has_y()
-        && std::is_x86_feature_detected!("avx512f")
-        && std::is_x86_feature_detected!("avx512vpopcntdq")
+    crate::simd::detect_isa_level() >= IsaLevel::Avx512Vpopcntdq
 }
 
 #[cfg(test)]
@@ -41599,6 +41598,43 @@ mod pp4_wave_tests {
     }
 
     #[test]
+    fn public_s18_cut_caps_requested_isa() {
+        let code = mk_code_checks(8, &[vec![0, 1], vec![1, 2]]);
+        let incremental = S20Config {
+            w19_cpu_opt: true,
+            w21_inc_b2: true,
+            ..S20Config::default()
+        };
+        for config in [S20Config::default(), incremental] {
+            for requested in [IsaLevel::Avx512Vpopcntdq, IsaLevel::Scalar] {
+                let mut state = SearchState::new(&code, 4);
+                state.isa_level = requested;
+                state.w33_kernel_flags = crate::state::W33K_V4_S18FULL;
+                state.d4_scratch.ensure_words(code.n_words);
+                state.d4_valid = true;
+                let (mut wt, mut budget) = (0, 4);
+                // The wide-kernel flag records the chosen tier before the warm-start gap exits.
+                let wide = requested == IsaLevel::Avx512Vpopcntdq
+                    && crate::simd::detect_isa_level() == IsaLevel::Avx512Vpopcntdq;
+                let result = run_s18_cut(
+                    &code, &mut state, &mut wt, &mut budget, 1, 0, false, 0, &[], config, requested,
+                );
+                assert!(matches!(result, PruneDecision::Continue));
+                with_s18_scratch(|sc| {
+                    assert_eq!(sc.w33_v4_s18full, wide);
+                    sc.w33_v4_s18full = !wide;
+                    let result = run_s18_cut_with_scratch(
+                        &code, &mut state, sc, &mut wt, &mut budget, 1, 0, false, 0, &[], config,
+                        requested,
+                    );
+                    assert!(matches!(result, PruneDecision::Continue));
+                    assert_eq!(sc.w33_v4_s18full, wide);
+                });
+            }
+        }
+    }
+
+    #[test]
     fn pp4_zca2_ordered_commit_and_marked_oracle() {
         #[cfg(target_arch = "x86_64")]
         {
@@ -41772,11 +41808,7 @@ mod pp4_wave_tests {
 
             // Paired AVX-512 VPOPCNTDQ Step-2c differential check (`PW=4` & `PW=8`)!
             #[cfg(target_arch = "x86_64")]
-            if std::is_x86_feature_detected!("avx512f")
-                && std::is_x86_feature_detected!("avx512vpopcntdq")
-                && std::is_x86_feature_detected!("avx2")
-                && code.hr_fixed_slot == 8
-            {
+            if s18_test_has_z() && code.hr_fixed_slot == 8 {
                 let clen = m.min(37); // odd candidate length to exercise scalar tail too!
                 for ri in 0..clen {
                     sc_old.cand_rows_u16[ri] = ri as u16;
@@ -41806,15 +41838,8 @@ mod pp4_wave_tests {
                 }
                 assert_eq!(cnt_old, cnt_new);
                 assert_eq!(sc_old.row_bkt[..clen], sc_new.row_bkt[..clen]);
-                #[cfg(all(
-                    target_arch = "x86_64",
-                    target_feature = "avx512f",
-                    target_feature = "avx512vl",
-                    target_feature = "avx512bw",
-                    target_feature = "avx512dq",
-                    target_feature = "avx512vpopcntdq",
-                ))]
-                {
+                #[cfg(not(feature = "strict_v3"))]
+                if crate::simd::has_runtime_evex256() {
                     let mut cnt_w33 = [0usize; 17];
                     sc_new.row_bkt[..clen].fill(0);
                     unsafe {
@@ -41856,10 +41881,7 @@ mod pp4_wave_tests {
     fn pp4_emit_dual_acc_oracle() {
         #[cfg(target_arch = "x86_64")]
         {
-            if !(std::is_x86_feature_detected!("avx512f")
-                && std::is_x86_feature_detected!("avx512vpopcntdq")
-                && std::is_x86_feature_detected!("avx2"))
-            {
+            if !s18_test_has_z() {
                 return;
             }
             let mut seed = 0xabcd_ef01_2345_6789u64;
@@ -41944,10 +41966,7 @@ mod pp4_wave_tests {
     fn bb13_emit_wide_dual_acc_oracle() {
         #[cfg(target_arch = "x86_64")]
         {
-            if !(std::is_x86_feature_detected!("avx512f")
-                && std::is_x86_feature_detected!("avx512vpopcntdq")
-                && std::is_x86_feature_detected!("avx2"))
-            {
+            if !s18_test_has_z() {
                 return;
             }
             let mut seed = 0x91e7_5c03_a4b8_2d61u64;
@@ -42615,10 +42634,8 @@ mod w30i_s18_bb10_bb11_pp5_tests {
 
         #[cfg(target_arch = "x86_64")]
         {
-            let ymm_ok = std::is_x86_feature_detected!("avx2");
-            let zmm_ok = ymm_ok
-                && std::is_x86_feature_detected!("avx512f")
-                && std::is_x86_feature_detected!("avx512vpopcntdq");
+            let ymm_ok = s18_test_has_y();
+            let zmm_ok = s18_test_has_z();
             for seed in 0usize..16 {
                 for m in 1usize..=8 {
                     let mut input = [(0u16, [0u64; PW512]); 8];
@@ -43018,10 +43035,7 @@ mod w30i_s18_bb10_bb11_pp5_tests {
 
         // 2. AVX2 8-word exact replay vs independent scalar Gaussian elimination (including dirty scratch reuse!).
         #[cfg(target_arch = "x86_64")]
-        if is_x86_feature_detected!("avx2")
-            && is_x86_feature_detected!("bmi1")
-            && is_x86_feature_detected!("popcnt")
-        {
+        if s18_test_has_y() {
             let mut sc = S18Scratch512::new();
             sc.ensure_dims(16, 16);
             // Dirty scratch pre-poisoning (simulating a previous pruned node):
