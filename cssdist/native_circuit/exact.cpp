@@ -26,6 +26,59 @@ struct Search {
     };
     Vector<Frame> frames;
     std::chrono::steady_clock::time_point start;std::clock_t cpu_start;
+    // Optional table finish (option table=1 or 2; the default 0 leaves the search unchanged). The search
+    // stops `table` faults early: a node with one more fault of budget probes, for each branching option,
+    // a hash table of the syndromes of every sum of at most `table` mechanisms (the root level probes
+    // directly when the whole budget fits). Keys are a GF(2)-linear 64-bit hash of the syndrome, so equal
+    // syndromes always share a key and a miss proves that no completion exists. Logical actions are stored
+    // exactly. A hit is re-checked on the exact detectors and observables, with every added fault after the
+    // root, before a witness is printed; a hash collision costs only time. Tables count against memory-bytes.
+    int table=0,table_skip=1,root_now=-1;uint64_t hash_now=0,logical_now=0,table_probes=0,table_hits=0,table_spurious=0;double table_build_seconds=0;
+    Vector<uint64_t> fault_hash,fault_logical;Vector<std::pair<uint64_t,int>> by_hash;
+    struct HashTable {
+        Vector<uint64_t> key,logical;Vector<unsigned char> state;uint64_t mask=0;
+        static uint64_t mix(uint64_t x){x^=x>>31;x*=0x9e3779b97f4a7c15ULL;x^=x>>29;return x;}
+        void init(size_t count){size_t s=16;while(s<2*count)s<<=1;key.assign(s,0);logical.assign(s,0);state.assign(s,0);mask=s-1;}
+        // State 1: every stored sum with this key has logical action logical[i]. State 2: two actions differ.
+        void add(uint64_t k,uint64_t l){size_t i=mix(k)&mask;while(state[i]&&key[i]!=k)i=(i+1)&mask;
+            if(!state[i]){state[i]=1;key[i]=k;logical[i]=l;}else if(state[i]==1&&logical[i]!=l)state[i]=2;}
+        // Is there a stored sum with key k whose logical action differs from l?
+        bool hit(uint64_t k,uint64_t l)const{size_t i=mix(k)&mask;while(state[i]){if(key[i]==k)return state[i]==2||logical[i]!=l;i=(i+1)&mask;}return false;}
+    };
+    HashTable singles,pairs;
+    void prepare_table(){
+        if(!table)return;
+        if(c.o>64)throw std::runtime_error("table finish supports at most 64 observables");
+        auto t=std::chrono::steady_clock::now();
+        Vector<uint64_t> detector_hash(c.m);uint64_t z=0x243f6a8885a308d3ULL;
+        for(auto &x:detector_hash){z+=0x9e3779b97f4a7c15ULL;uint64_t y=z;y=(y^(y>>30))*0xbf58476d1ce4e5b9ULL;y=(y^(y>>27))*0x94d049bb133111ebULL;x=y^(y>>31);}
+        fault_hash.assign(c.n,0);fault_logical.assign(c.n,0);by_hash.resize(c.n);
+        for(int v=0;v<c.n;++v){for(int j:c.vd[v])fault_hash[v]^=detector_hash[j];for(int j:c.vo[v])fault_logical[v]|=uint64_t(1)<<j;by_hash[v]={fault_hash[v],v};}
+        std::sort(by_hash.begin(),by_hash.end());
+        singles.init(c.n);for(int v=0;v<c.n;++v)singles.add(fault_hash[v],fault_logical[v]);
+        if(table>=2){pairs.init(size_t(c.n)*size_t(c.n-1)/2);
+            for(int a=0;a<c.n;++a)for(int b=a+1;b<c.n;++b)pairs.add(fault_hash[a]^fault_hash[b],fault_logical[a]^fault_logical[b]);}
+        table_build_seconds=elapsed(t);
+    }
+    bool table_hit(uint64_t k,uint64_t l,int r)const{return singles.hit(k,l)||(r>=2&&table>=2&&pairs.hit(k,l));}
+    void toggle(int v){flip(v,selected[v]?-1:1);}
+    void report_table_witness(){
+        if(!c.witness(selected))throw std::runtime_error("internal witness mismatch");
+        found=true;int weight=0;
+        for(int v=0;v<c.n;++v)weight+=selected[v];
+        std::cout<<"{\"event\":\"witness\",\"weight\":"<<weight<<",\"support\":[";bool comma=false;
+        for(int v=0;v<c.n;++v)if(selected[v]){if(comma)std::cout<<',';std::cout<<v;comma=true;}
+        std::cout<<"]}\n"<<std::flush;
+    }
+    // Exact search, after a hit, for at most r faults after the root that make the selection a logical fault set.
+    bool table_complete(int r){
+        auto attempt=[&](int a,int b){toggle(a);if(b>=0)toggle(b);bool ok=!sw&&ow;if(ok)report_table_witness();if(b>=0)toggle(b);toggle(a);return ok;};
+        auto first=[&](uint64_t k){return std::lower_bound(by_hash.begin(),by_hash.end(),std::make_pair(k,-1));};
+        for(auto it=first(hash_now);it!=by_hash.end()&&it->first==hash_now;++it)if(it->second>root_now&&attempt(it->second,-1))return true;
+        if(r>=2)for(int a=root_now+1;a<c.n;++a){uint64_t k=hash_now^fault_hash[a];
+            for(auto it=first(k);it!=by_hash.end()&&it->first==k;++it)if(it->second>a&&attempt(a,it->second))return true;}
+        return false;
+    }
 
     Search(const std::string &path,int cutoff,double sec,uint64_t nodecap):c(path),W(cutoff),budget_limit(std::min(cutoff,c.n)),root_end(c.n),seconds(sec),cap(nodecap){
         if(W<0||!std::isfinite(sec)||sec<0)throw std::runtime_error("invalid cutoff or seconds");
@@ -41,7 +94,8 @@ struct Search {
     void block(int v){forbidden[v]=1;for(auto edge:c.edges[v]){available[edge.word]^=edge.bit;--available_count[edge.row];}}
     void unblock(int v){forbidden[v]=0;for(auto edge:c.edges[v]){available[edge.word]^=edge.bit;++available_count[edge.row];}}
     void flip(int v,int delta){
-        selected[v]^=1;for(int j:c.vd[v]){sw+=odd(j)?-1:1;syndrome[j/64]^=uint64_t(1)<<(j%64);}
+        selected[v]^=1;if(table){hash_now^=fault_hash[v];logical_now^=fault_logical[v];}
+        for(int j:c.vd[v]){sw+=odd(j)?-1:1;syndrome[j/64]^=uint64_t(1)<<(j%64);}
         for(int j:c.vo[v]){ow+=observables[j]?-1:1;observables[j]^=1;}
         if(neutral)for(int j:c.vk[v]){bad-=(2LL*overlap[j]>int(c.K[j].size()));overlap[j]+=delta;bad+=(2LL*overlap[j]>int(c.K[j].size()));}
     }
@@ -91,13 +145,17 @@ struct Search {
             for(int v=0;v<c.n;++v)if(selected[v]){if(comma)std::cout<<',';std::cout<<v;comma=true;}std::cout<<"]}\n"<<std::flush;
         }return false;}
         int budget=budget_limit-wt;if(budget<=0||int64_t(sw)>int64_t(budget)*c.maxdegree)return false;
+        if(table&&budget<=table){++table_probes;if(table_hit(hash_now,logical_now,budget)){++table_hits;if(!table_complete(budget))++table_spurious;}return false;}
         Workspace &f=scratch;f.initialize(c.m,c.maxrow);std::fill(f.head.begin(),f.head.end(),-1);std::fill(f.tail.begin(),f.tail.end(),-1);
         int count=0,best=-1,minavail=c.maxrow;
         for(size_t k=0;k<syndrome.size();++k){uint64_t a=syndrome[k];while(a){int j=int(64*k)+__builtin_ctzll(a);a&=a-1;int degree=available_count[j];if(!degree)return false;
             f.ids[count]=j;f.next[count]=-1;if(f.head[degree]<0)f.head[degree]=count;else f.next[f.tail[degree]]=count;f.tail[degree]=count++;
             if(best<0||degree<minavail){minavail=degree;best=j;}
         }}
-        if(sw>budget){
+        // With a table, the table-skip (default 1) levels above it skip the lower bounds. At the level just above,
+        // a bound can only save that level's probes, which cost less than the bounds on circuits with high-degree
+        // detectors. Skipping a bound never loses a witness; it only explores more.
+        if(sw>budget&&!(table&&budget<=table+table_skip)){
             if(++packing_epoch==0){std::fill(used_epoch.begin(),used_epoch.end(),0);packing_epoch=1;}int packing=0;
             for(size_t degree=minavail;degree<=size_t(c.maxrow);++degree)for(int k=f.head[degree];k>=0;k=f.next[k]){
                 int j=f.ids[k];bool intersects=false;each(j,[&](int v){if(used_epoch[v]==packing_epoch)intersects=true;});
@@ -122,6 +180,11 @@ struct Search {
             }
         }
         best=repair_check(best,wt,minavail,f);
+        if(table&&budget==table+1){bool stop=false;
+            each(best,[&](int v){if(stop)return;++table_probes;uint64_t k=hash_now^fault_hash[v],l=logical_now^fault_logical[v];
+                if((!k&&l)||table_hit(k,l,table)){++table_hits;toggle(v);bool ok=(!sw&&ow)?(report_table_witness(),true):table_complete(table);
+                    toggle(v);if(ok)stop=true;else ++table_spurious;}});
+            return false;}
         if(frames.size()<=size_t(wt))frames.resize(size_t(wt)+1);
         Frame &frame=frames[wt];
         frame.options.clear();frame.next_option=0;frame.blocked=0;frame.child=-1;
@@ -153,10 +216,11 @@ struct Search {
         // Blocking root prefixes partitions supports by their first mechanism.
         available=c.initial_available;for(int j=0;j<c.m;++j)available_count[j]=int(c.D[j].size());
         for(int v=0;v<root_begin;++v)block(v);
+        prepare_table();
         if(budget_limit==0||c.o==0)roots_completed=root_end-root_begin;
         else for(int root=root_begin;root<root_end;++root){
             if(stopped){interrupted=true;break;}if(elapsed(start)>=seconds){timedout=true;break;}
-            block(root);flip(root,1);dfs(1);flip(root,-1);if(found||incomplete())break;++roots_completed;
+            root_now=root;block(root);flip(root,1);dfs(1);flip(root,-1);if(found||incomplete())break;++roots_completed;
         }
         std::string status=found?"witness":timedout?"timeout":node_limit?"node_limit":interrupted?"interrupted":"excluded";
         bool complete=!found&&!incomplete()&&root_begin==0&&root_end==c.n&&roots_completed==c.n;
@@ -169,6 +233,8 @@ struct Search {
             <<",\"weighted_calls\":"<<weighted_calls<<",\"weighted_prunes\":"<<weighted_prunes
             <<",\"even_calls\":"<<even_calls<<",\"even_attempts\":"<<even_attempts<<",\"even_successes\":"<<even_successes<<",\"even_prunes\":"<<even_prunes
             <<",\"repair_calls\":"<<repair_calls<<",\"repair_changes\":"<<repair_changes
+            <<(table?",\"table\":"+std::to_string(table)+",\"table_probes\":"+std::to_string(table_probes)+",\"table_hits\":"+std::to_string(table_hits)
+                 +",\"table_spurious\":"+std::to_string(table_spurious)+",\"table_build_seconds\":"+std::to_string(table_build_seconds):std::string())
             <<",\"search_seconds\":"<<elapsed(start)<<",\"cpu_seconds\":"<<double(std::clock()-cpu_start)/CLOCKS_PER_SEC<<"}\n"<<std::flush;
         return found?10:incomplete()?75:0;
     }
@@ -189,6 +255,8 @@ int main(int argc,char**argv){try{
         else if(option.rfind("repair-depth=",0)==0){search.repair_depth=integer_argument(option.substr(13));if(search.repair_depth<0)throw std::runtime_error("invalid repair depth");}
         else if(option.rfind("root-begin=",0)==0)search.root_begin=integer_argument(option.substr(11));
         else if(option.rfind("root-end=",0)==0)search.root_end=integer_argument(option.substr(9));
+        else if(option.rfind("table-skip=",0)==0){search.table_skip=integer_argument(option.substr(11));if(search.table_skip<0||search.table_skip>512)throw std::runtime_error("invalid table skip");}
+        else if(option.rfind("table=",0)==0){search.table=integer_argument(option.substr(6));if(search.table<0||search.table>2)throw std::runtime_error("invalid table depth");}
         else if(option.rfind("memory-bytes=",0)!=0)throw std::runtime_error("unknown option: "+option);
     }
     return search.run();

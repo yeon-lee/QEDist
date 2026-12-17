@@ -255,6 +255,8 @@ qedist audit-circuit runs/circuit
 
 This example certifies fault distance 3 using its supplied weight-3 witness.
 
+For deeper searches, `--table 1` or `--table 2` finishes each branch with a lookup in a hash table of fault syndromes instead of searching the last one or two faults. Results and audits are unchanged. [Circuit search notes](docs/CIRCUIT_DISTANCE.txt)
+
 ### Exact distance from a Stim circuit
 
 Install the optional importer and import the circuit. The imported model initially has no supplied witness, so first search through weight 3 to find one.

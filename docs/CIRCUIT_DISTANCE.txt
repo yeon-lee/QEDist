@@ -83,6 +83,21 @@ vector allocations per worker. It conflicts with --no-large-capacity.
 Python input handling and other process overhead require additional memory.
 An allocation failure records an incomplete attempt with no lower-bound credit.
 
+Use --table 1 or --table 2 to finish each branch with a table lookup. The
+search then stops one or two faults early. At one more fault of budget, each
+branching option is checked by looking up its syndrome in a hash table of the
+syndromes of every sum of at most one (or two) mechanisms. The hash is
+GF(2)-linear, so equal syndromes always share a key and a miss excludes every
+completion. Logical actions are stored exactly. Each hit is re-checked on the
+exact detectors and observables, using faults after the root, before a witness
+is reported, so a key collision costs only time. Table 1 needs kilobytes and
+suits shallow searches. Table 2 stores all n(n-1)/2 pairs (about 2.3 GB at
+n = 10,000, counted by --memory-mib) and suits deep ones. With a table, the
+lower bounds are skipped on the --table-skip levels above it (default 1),
+where they can save only a few lookups. On circuits whose detectors are each
+flipped by many mechanisms, --table-skip 2 can be faster. The table finish
+uses expanded storage and supports at most 64 observables.
+
 JSON format
 -----------
   {

@@ -139,6 +139,12 @@ def main(argv=None):
     circuit_run.add_argument('--large-capacity', action=argparse.BooleanOptionalAction, default=None,
                              help='Force expanded storage, or --no-large-capacity for the faster engine '
                                   '(default: choose from the input and cutoff)')
+    circuit_run.add_argument('--table', type=int, choices=(0, 1, 2), default=0,
+                             help='Finish each search branch with a hash-table probe over sums of this many '
+                                  'mechanisms (0: off). 1 needs little memory; 2 stores all pairs')
+    circuit_run.add_argument('--table-skip', type=int, default=1, metavar='LEVELS',
+                             help='With --table, skip the lower bounds on this many levels above the table '
+                                  '(default 1; 2 can be much faster on circuits with high-degree detectors)')
     circuit_run.add_argument('--no-weighted-pruning', action='store_true')
     circuit_run.add_argument('--no-neutral-pruning', action='store_true')
     detector_layout = circuit_run.add_mutually_exclusive_group()
@@ -280,7 +286,8 @@ def main(argv=None):
                         weighted=not args.no_weighted_pruning, neutral=not args.no_neutral_pruning,
                         compiler=args.compiler, cache=args.cache,
                         detectors_per_layer=args.window_search, detector_layers=layers,
-                        memory_mib=args.memory_mib, large_capacity=args.large_capacity)
+                        memory_mib=args.memory_mib, large_capacity=args.large_capacity,
+                        table=args.table, table_skip=args.table_skip)
         elif args.action == 'audit-circuit':
             result = audit_circuit(args.directory)
         elif args.action == 'inspect':

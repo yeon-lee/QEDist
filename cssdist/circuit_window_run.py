@@ -96,7 +96,7 @@ def _finish(result, timing, seconds, process_seconds, last_end):
 
 def certify_windows(model, output, *, cutoff, seconds, node_cap, weighted, neutral,
                     compiler, cache, detectors_per_layer, detector_layers, memory_bytes=None,
-                    large_capacity=True):
+                    large_capacity=True, table=0, table_skip=1):
     validation_start = time.monotonic()
     source = DetectorModel(model.document)
     layers = detector_layer_ids(source, detectors_per_layer, detector_layers)
@@ -117,6 +117,10 @@ def certify_windows(model, output, *, cutoff, seconds, node_cap, weighted, neutr
               'detector_layers': layers}
     if memory_bytes is not None:
         config['memory_bytes'] = memory_bytes
+    if table:
+        config['table'] = table
+    if table_skip != 1:
+        config['table_skip'] = table_skip
     (output / 'input.json').write_bytes(json_bytes(source.document))
     (output / 'config.json').write_bytes(json_bytes(config))
     (output / 'coverage.json').write_bytes(json_bytes(plan))
