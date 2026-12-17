@@ -72,7 +72,11 @@ def build_circuit(destination, compiler='c++', cache=None, *, large_capacity=Tru
     return saved
 
 
-def _parameters(cutoff, seconds, node_cap, weighted, neutral):
+def _parameters(cutoff, seconds, node_cap, weighted, neutral, table=0, table_skip=1):
+    if type(table) is not int or table not in (0, 1, 2):
+        raise ValueError('table must be 0 (off), 1 or 2')
+    if type(table_skip) is not int or not 0 <= table_skip <= 512 or (table_skip != 1 and not table):
+        raise ValueError('table_skip must be an integer from 0 to 512, set only with a table')
     if type(cutoff) is not int or not 0 <= cutoff <= NATIVE_INTEGER_MAX:
         raise ValueError(f'Circuit cutoff must be an integer from 0 to {NATIVE_INTEGER_MAX}')
     if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
@@ -143,6 +147,8 @@ def _checked_decision(model, config, receipt, root_end, root_begin=0):
         for key, value in expected.items():
             if type(terminal.get(key)) is not type(value) or terminal[key] != value:
                 raise ValueError(f'Circuit terminal metadata mismatch: {key}')
+        if terminal.get('table', 0) != config.get('table', 0):
+            raise ValueError('Circuit terminal metadata mismatch: table')
         native_status = terminal.get('status')
         if native_status == 'excluded':
             normal_exit = receipt['returncode'] == 0
@@ -214,6 +220,10 @@ def _native_options(config, seconds_argument, root_end, root_begin=0):
         options.append(f'root-end={root_end}')
     if root_begin:
         options.append(f'root-begin={root_begin}')
+    if config.get('table'):
+        options.append(f'table={config["table"]}')
+    if config.get('table_skip', 1) != 1:
+        options.append(f'table-skip={config["table_skip"]}')
     return options
 
 
@@ -259,17 +269,27 @@ def select_circuit_capacity(model, cutoff, large_capacity=None, memory_bytes=Non
 def certify_circuit(model, output, *, cutoff, seconds=30.0, node_cap=2**64-1,
                     weighted=True, neutral=True, compiler='c++', cache=None,
                     detectors_per_layer=None, detector_layers=None, memory_mib=None,
-                    large_capacity=None):
-    """Decide a circuit cutoff, optionally covering it with verified detector-layer windows."""
-    _parameters(cutoff, seconds, node_cap, weighted, neutral)
+                    large_capacity=None, table=0, table_skip=1):
+    """Decide a circuit cutoff, optionally covering it with verified detector-layer windows.
+
+    table=1 or 2 stops the search that many faults early and finishes each branch by probing a
+    hash table of the syndromes of all sums of at most that many mechanisms (exact; see the engine).
+    table_skip=k skips the lower bounds on the k levels above the table (default 1)."""
+    _parameters(cutoff, seconds, node_cap, weighted, neutral, table, table_skip)
+    if table and len(model.observables) > 64:
+        raise ValueError('The table finish supports at most 64 observables')
     memory_bytes = memory_budget_bytes(memory_mib)
-    selected_capacity = select_circuit_capacity(model, cutoff, large_capacity, memory_bytes)
+    if table and large_capacity is False:
+        raise ValueError('The table finish is implemented in the large-capacity engine; '
+                         'omit --no-large-capacity to select it automatically')
+    selected_capacity = select_circuit_capacity(model, cutoff, True if table else large_capacity, memory_bytes)
     if detectors_per_layer is not None or detector_layers is not None:
         from .circuit_window_run import certify_windows
         return certify_windows(model, output, cutoff=cutoff, seconds=seconds, node_cap=node_cap,
                                weighted=weighted, neutral=neutral, compiler=compiler, cache=cache,
                                detectors_per_layer=detectors_per_layer, detector_layers=detector_layers,
-                               memory_bytes=memory_bytes, large_capacity=selected_capacity)
+                               memory_bytes=memory_bytes, large_capacity=selected_capacity, table=table,
+                               table_skip=table_skip)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     build_start = time.monotonic()
@@ -290,6 +310,10 @@ def certify_circuit(model, output, *, cutoff, seconds=30.0, node_cap=2**64-1,
               'timing_scope': 'wall budget after build; input revalidation, serialization, native initialization and search included'}
     if memory_bytes is not None:
         config['memory_bytes'] = memory_bytes
+    if table:
+        config['table'] = table
+    if table_skip != 1:
+        config['table_skip'] = table_skip
     (output / 'config.json').write_bytes(json_bytes(config))
     receipt = _native_receipt(output, output / 'model.txt', config, build, build_seconds, begun)
     # Persist the raw execution before any parser/validation can raise.
@@ -368,7 +392,8 @@ def _audit_circuit(output):
     hashes = _verified_files(output)
     model = DetectorModel.load(output / 'input.json')
     config = json.loads((output / 'config.json').read_text())
-    _parameters(config['cutoff'], config['seconds'], config['node_cap'], config['weighted'], config['neutral'])
+    _parameters(config['cutoff'], config['seconds'], config['node_cap'], config['weighted'], config['neutral'],
+                config.get('table', 0), config.get('table_skip', 1))
     if (config.get('repair_depth') != 8 or config.get('even_repair_cap') != 4
             or config['input_fingerprint'] != model.fingerprint):
         raise ValueError('Circuit configuration/input mismatch')
@@ -377,6 +402,8 @@ def _audit_circuit(output):
         dynamic = build['identity']['source_sha256'] != _RECURSIVE_SOURCES
         if type(config['large_capacity']) is not bool or config['large_capacity'] != dynamic:
             raise ValueError('Capacity setting differs from the circuit engine')
+    if config.get('table') and build['identity']['source_sha256'] == _RECURSIVE_SOURCES:
+        raise ValueError('The table finish requires the large-capacity circuit engine')
     validate_memory_bytes(config.get('memory_bytes'))
     if (build['identity']['source_sha256'] == _RECURSIVE_SOURCES
             and (min(config['cutoff'], model.n) > 512 or config.get('memory_bytes') is not None)):
